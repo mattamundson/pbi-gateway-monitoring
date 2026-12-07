@@ -145,7 +145,7 @@ Circuit breaker: max 3 fires / 30 min / host
 Gateway datasource credentials go invalid between refresh runs (OAuth token expiry, service-account lockout, UNC path changes). The REST datasource status endpoint GET /gateways/{id}/datasources/{id}/status exists, but no tool uses it proactively for alerting.
 
 ```
-WHEN Status != 'Live'
+WHEN StatusSource = 'probe' AND Status != 'Live' AND Status != 'Unknown'
 
 Transition: requires 3 consecutive intervals in a non-Live state (debounce -- a transient probe failure is not credential drift). At the 15-minute inventory interval this is a deliberately slow ~45-minute alert.
 ```

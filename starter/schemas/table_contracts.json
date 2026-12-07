@@ -179,6 +179,7 @@
       "materialized": true,
       "grain": "DatasourceId x collection",
       "columns": {
+        "StatusSource": {"type": "string", "vocabulary": ["probe", "probe-failed", "not-probed"]},
         "CollectedAtUTC": "timestamp",
         "GatewayClusterId": "string",
         "GatewayClusterName": "string",
