@@ -40,7 +40,7 @@ WHAT THIS PROVES:
 
 WHAT THIS DOES NOT PROVE:
     - Fabric Lakehouse ABFSS connectivity (requires tenant)
-    - DeltaTable merge / SCD-2 (requires real Delta storage)
+    - Fabric-hosted dimension writes (local version history is covered in the Spark tests)
     - FPM bridge / Eventhouse OneLake availability
     - Activity Events fuzzy join (no activity_events fixture)
     - Fabric Activator rule evaluation
@@ -528,7 +528,7 @@ print(
 
   [Unverified — requires Fabric tenant pilot] Still NOT proven anywhere local:
     - Fabric Lakehouse ABFSS read/write (requires live OneLake)
-    - DeltaTable merge / true SCD-2 history on gold_dim_gateway
+    - Fabric-hosted dimension writes (local version history is covered in test_tenant_spark.py)
     - silver_identity_attribution Activity-Events fuzzy join (needs live audit log)
     - Collect-MashupProcesses on a REAL gateway host (process names vary by version)
     - Fabric Activator rule evaluation
