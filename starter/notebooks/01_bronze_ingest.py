@@ -108,7 +108,13 @@ import csv
 import io
 import base64
 import binascii
+import uuid
 from datetime import datetime, timezone
+
+# Correlates every row this notebook run writes -- schema-drift records now, and
+# the pipeline run log in roadmap T13. Overridable so an orchestrator can thread
+# one id through the whole bronze->silver->gold chain.
+_RUN_ID = os.environ.get("GATEWAYMON_RUN_ID") or f"run-{uuid.uuid4().hex[:12]}"
 
 spark = SparkSession.builder.getOrCreate()
 try:
@@ -136,6 +142,7 @@ except Exception:
 try:
     from gateway_bronze_lib import (
         read_gateway_csv,
+        classify_read_failure,
         cast_query_execution,
         add_artifact_identity,
         QUERY_EXECUTION_RENAME,
@@ -430,46 +437,40 @@ def ingest_gateway_logs_via_lib():
         return False
 
     handled_any = False
+    sources = [
+        ("QueryExecution", QUERY_EXECUTION_KNOWN_COLS, "QueryExecutionEndTimeUTC", "bronze_query_execution"),
+        ("QueryStart", QUERY_START_KNOWN_COLS, "QueryStartTimeUTC", "bronze_query_start"),
+    ]
+    for log_type, contract, timestamp, table in sources:
+        pattern = f"{LANDING_PATH}/{log_type}Report*.csv"
+        try:
+            files = spark.read.format("binaryFile").load(pattern).select("path").collect()
+        except Exception as exc:
+            if classify_read_failure(exc) == "missing":
+                continue
+            raise
 
-    # QueryExecution: the table the identity join + triage depend on.
-    try:
-        qe = read_gateway_csv(
-            spark,
-            f"{LANDING_PATH}/QueryExecutionReport*.csv",
-            rename_map=QUERY_EXECUTION_RENAME,
-        )
-        if not qe.rdd.isEmpty():
-            qe = cast_query_execution(qe)
-            if "QueryExecutionEndTimeUTC" in qe.columns:
-                qe = add_partition_date(qe, "QueryExecutionEndTimeUTC")
-                _write_bronze_delta(
-                    qe, "bronze_query_execution", partition_cols=["_partition_date"]
-                )
+        # Spark binds CSV fields by position within a read. Files written by
+        # different gateway versions can reorder columns or add a new one.
+        # Group identical headers before reading the data under that schema.
+        groups = {}
+        for file in files:
+            header = tuple(spark.read.option("header", True).option("multiLine", True)
+                           .option("escape", '"').csv(file.path).columns)
+            if header:
+                groups.setdefault(header, []).append(file.path)
+        for header, paths in groups.items():
+            normalized = {contract[c][0] if c in contract else c: None for c in header}
+            _emit_schema_warnings([normalized], contract, log_type)
+            if log_type == "QueryExecution":
+                frame = cast_query_execution(read_gateway_csv(spark, paths, rename_map=QUERY_EXECUTION_RENAME))
             else:
-                _write_bronze_delta(qe, "bronze_query_execution", partition_cols=[])
+                frame = add_artifact_identity(read_gateway_csv(spark, paths))
+            if timestamp in frame.columns:
+                frame = frame.withColumn(timestamp, F.to_timestamp(timestamp))
+                frame = add_partition_date(frame, timestamp)
+            _write_bronze_delta(frame, table, ["_partition_date"] if timestamp in frame.columns else [])
             handled_any = True
-    except Exception as e:  # noqa: BLE001 -- never let one file form halt ingest
-        print(f"[INFO] lib path: no readable QueryExecution CSVs ({e})")
-
-    # QueryStart: carries EvaluationContext -> artifact identity fallback.
-    try:
-        qs = read_gateway_csv(spark, f"{LANDING_PATH}/QueryStartReport*.csv")
-        if not qs.rdd.isEmpty():
-            if "QueryStartTimeUTC" in qs.columns:
-                qs = qs.withColumn(
-                    "QueryStartTimeUTC", F.to_timestamp(F.col("QueryStartTimeUTC"))
-                )
-            qs = add_artifact_identity(qs)  # UDF-free, both encodings
-            if "QueryStartTimeUTC" in qs.columns:
-                qs = add_partition_date(qs, "QueryStartTimeUTC")
-                _write_bronze_delta(
-                    qs, "bronze_query_start", partition_cols=["_partition_date"]
-                )
-            else:
-                _write_bronze_delta(qs, "bronze_query_start", partition_cols=[])
-            handled_any = True
-    except Exception as e:  # noqa: BLE001
-        print(f"[INFO] lib path: no readable QueryStart CSVs ({e})")
 
     return handled_any
 
@@ -517,12 +518,23 @@ def ingest_gateway_logs():
     sc_records = []  # SystemCounter
     agg_records = []  # QueryAggregation (simplified for now)
 
+    checked_headers = set()
     for row in rows:
         raw_csv = row["RawCsvContent"]
         log_type = row["LogType"]
         source_file = row["SourceFileName"]
         host = row["GatewayHostName"]
         collected = row["CollectedAtUtc"]
+
+        contracts = {"QueryExecution": QUERY_EXECUTION_KNOWN_COLS, "QueryStart": QUERY_START_KNOWN_COLS,
+                     "SystemCounter": SYSTEM_COUNTER_KNOWN_COLS}
+        if log_type in contracts and raw_csv:
+            header = tuple(c.strip() for c in next(csv.reader(io.StringIO(raw_csv)), []))
+            if header and (log_type, header) not in checked_headers:
+                contract = contracts[log_type]
+                normalized = {contract[c][0] if c in contract else c: None for c in header}
+                _emit_schema_warnings([normalized], contract, log_type)
+                checked_headers.add((log_type, header))
 
         if log_type == "QueryExecution":
             parsed = parse_csv_schema_adaptive(
@@ -570,8 +582,7 @@ def ingest_gateway_logs():
         _write_bronze_delta(
             qe_df, "bronze_query_execution", partition_cols=["_partition_date"]
         )
-        # Emit schema warning if any expected columns were missing
-        _emit_schema_warnings(qe_records, QUERY_EXECUTION_KNOWN_COLS, "QueryExecution")
+
 
     # ── Write QueryStart Bronze Delta ──────────────────────────────────────
     if qs_records:
@@ -617,36 +628,108 @@ def _write_bronze_delta(df, table_name: str, partition_cols: list):
     print(f"[INFO] Wrote {count} rows to {table_name} (path: {table_path})")
 
 
-def _emit_schema_warnings(records: list, known_cols: dict, log_type: str):
-    """
-    Check if any expected column was absent from ALL parsed records.
-    If a known column is consistently missing, emit a warning.
-    This may indicate the gateway version renamed or removed a column.
-    The warning is captured in a Delta table for Activator alerting.
+_INTERNAL_COLS = {
+    "_extra_cols",
+    "_source_file",
+    "_log_type",
+    "_gateway_host",
+    "_ingested_at",
+    "_cast_errors",
+}
+
+
+def detect_schema_drift(records: list, known_cols: dict, log_type: str) -> dict:
+    """Compare the columns actually present against the expected contract.
+
+    Pure function (no Spark, no IO) so it is directly unit-testable. Returns a
+    drift record; ``severity`` is:
+      ``none``     -- schema matches the contract
+      ``added``    -- new columns appeared (forward-compatible; mergeSchema absorbs)
+      ``missing``  -- expected columns vanished (BREAKING: downstream transforms
+                      and DAX measures reference them by name)
+      ``both``     -- columns both appeared and vanished, i.e. a likely rename
     """
     if not records:
-        return
-    all_cols = set(records[0].keys()) - {
-        "_extra_cols",
-        "_source_file",
-        "_log_type",
-        "_gateway_host",
-        "_ingested_at",
+        return {"severity": "none", "missing": [], "added": []}
+
+    actual = set(records[0].keys()) - _INTERNAL_COLS
+    expected = {v[0] for v in known_cols.values()}
+
+    missing = sorted(expected - actual)
+    added = sorted(actual - expected)
+
+    if missing and added:
+        severity = "both"
+    elif missing:
+        severity = "missing"
+    elif added:
+        severity = "added"
+    else:
+        severity = "none"
+
+    return {
+        "severity": severity,
+        "missing": missing,
+        "added": added,
+        "expected": sorted(expected),
+        "actual": sorted(actual),
+        "log_type": log_type,
     }
-    expected_delta_names = {v[0] for v in known_cols.values()}
-    missing = expected_delta_names - all_cols
-    if missing:
+
+
+def _emit_schema_warnings(records: list, known_cols: dict, log_type: str):
+    """Detect gateway log schema drift and PERSIST it to bronze_schema_warnings.
+
+    Roadmap T7. This previously only print()ed to notebook stdout -- which
+    nobody reads -- while its own docstring claimed the warning was "captured in
+    a Delta table for Activator alerting". It was not. Pain point #4 (a gateway
+    upgrade silently renames or drops a log column) is exactly this signal, so
+    it has to land somewhere queryable and alertable.
+
+    Also now detects ADDED columns, not just missing ones. The previous version
+    checked one direction only, so a gateway upgrade that introduced a new
+    column -- the leading indicator of a schema change -- was invisible.
+    """
+    drift = detect_schema_drift(records, known_cols, log_type)
+    if drift["severity"] == "none":
+        return
+
+    if drift["missing"]:
         print(
-            f"[SCHEMA_WARN] {log_type}: Expected columns not found in logs: {missing}"
+            f"[SCHEMA_WARN] {log_type}: expected columns not found: "
+            f"{drift['missing']} -- these may have been renamed or removed in "
+            f"the current gateway version. Downstream transforms and DAX "
+            f"measures reference them by name."
         )
+    if drift["added"]:
         print(
-            f"[SCHEMA_WARN] These may have been renamed/removed in current gateway version."
+            f"[SCHEMA_WARN] {log_type}: new columns appeared: {drift['added']} "
+            f"-- absorbed by mergeSchema, but confirm the gateway version change."
         )
-        print(
-            f"[SCHEMA_WARN] Validate against: https://learn.microsoft.com/en-us/data-integration/gateway/service-gateway-performance"
-        )
-        # TODO (Phase 5): write schema_warn rows to a bronze_schema_warnings Delta table
-        # for monitoring in the report and Activator alerting
+    print(
+        "[SCHEMA_WARN] Validate against: https://learn.microsoft.com/en-us/"
+        "data-integration/gateway/service-gateway-performance"
+    )
+
+    now = datetime.now(timezone.utc)
+    row = {
+        "run_id": _RUN_ID,
+        "detected_at_utc": now,
+        "log_type": log_type,
+        "severity": drift["severity"],
+        "missing_columns": ",".join(drift["missing"]),
+        "added_columns": ",".join(drift["added"]),
+        "expected_column_count": len(drift["expected"]),
+        "actual_column_count": len(drift["actual"]),
+    }
+    df = spark.createDataFrame([row]).withColumn(
+        "_partition_date", F.to_date(F.col("detected_at_utc"))
+    )
+    _write_bronze_delta(df, "bronze_schema_warnings", ["_partition_date"])
+    print(
+        f"[SCHEMA_WARN] persisted to bronze_schema_warnings "
+        f"(severity={drift['severity']})"
+    )
 
 
 def ingest_network_metrics():

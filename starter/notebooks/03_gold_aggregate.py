@@ -26,7 +26,7 @@ from pyspark.sql import functions as F
 from pyspark.sql.window import Window
 from pyspark.sql.types import StringType, LongType, DoubleType, TimestampType, BooleanType
 from delta.tables import DeltaTable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 spark = SparkSession.builder.getOrCreate()
 
@@ -43,13 +43,21 @@ SILVER_PATH    = f"{LAKEHOUSE_PATH}/Tables"
 GOLD_PATH      = f"{LAKEHOUSE_PATH}/Tables"
 
 
+# Roadmap T8. Hard import -- see the matching note in 02_silver_correlate.py.
+from gateway_bronze_lib import gold_mashup_health, read_table_strict, TableReadError  # noqa: E402
+
+
 def read_silver(table_name: str):
-    path = f"{SILVER_PATH}/{table_name}"
-    try:
-        return spark.read.format(_TABLE_FORMAT).load(path)
-    except Exception as e:
-        print(f"[WARN] Could not read {table_name}: {e}")
-        return None
+    """Read a silver (or bronze passthrough) table.
+
+    Returns None ONLY if the table does not exist yet. Raises TableReadError on
+    permissions / credential / corruption failures, which previously returned
+    None and caused this data source to vanish from the gold layer with only a
+    [WARN] on stdout.
+    """
+    return read_table_strict(
+        spark, f"{SILVER_PATH}/{table_name}", table_name, _TABLE_FORMAT
+    )
 
 
 def write_gold(df, table_name: str, partition_cols=None, mode="overwrite"):
@@ -63,7 +71,7 @@ def write_gold(df, table_name: str, partition_cols=None, mode="overwrite"):
     if partition_cols:
         writer = writer.partitionBy(*partition_cols)
     writer.save(path)
-    print(f"[INFO] Wrote {df.count()} rows to {table_name}")
+    print(f"[INFO] Wrote {table_name}")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -78,7 +86,7 @@ def write_gold(df, table_name: str, partition_cols=None, mode="overwrite"):
 #
 # Includes: query counts, error rates, CPU/mem, spool health, NIC utilization
 # ─────────────────────────────────────────────────────────────────────────────
-def build_gold_gateway_health():
+def build_gold_gateway_health(as_of=None):
     print("[gold_gateway_health] Building...")
 
     silver_qe  = read_silver("silver_query_execution")
@@ -87,7 +95,10 @@ def build_gold_gateway_health():
     disk_df    = read_silver("bronze_disk_spool")
     net_df     = read_silver("silver_network_correlated")
 
-    now_utc = datetime.now(timezone.utc)
+    now_utc = as_of or datetime.now(timezone.utc)
+    start = F.lit(now_utc - timedelta(minutes=5))
+    end = F.lit(now_utc)
+    query_time = F.col("QueryExecutionEndTimeUTC")
 
     # ── Heartbeat: last seen timestamp per node ─────────────────────────────
     heartbeat = None
@@ -107,11 +118,7 @@ def build_gold_gateway_health():
     # ── Query counts per node (last 5 min window) ─────────────────────────
     query_stats = None
     if silver_qe is not None:
-        # 5-minute time bucket for rolling stats
-        query_stats = silver_qe.withColumn(
-            "window_5min",
-            F.window("QueryExecutionEndTimeUTC", "5 minutes").getField("start")
-        ).groupBy("GatewayObjectId", "window_5min").agg(
+        query_stats = silver_qe.filter((query_time > start) & (query_time <= end)).groupBy("GatewayObjectId").agg(
             F.count("*").alias("query_count_5min"),
             F.sum(F.when(F.col("Success") == False, 1).otherwise(0)).alias("error_count_5min"),
             F.avg("QueryExecutionDuration").alias("duration_avg_ms"),
@@ -144,6 +151,13 @@ def build_gold_gateway_health():
     # ── Network stats ─────────────────────────────────────────────────────
     net_stats = None
     if net_df is not None:
+        # Use the timestamp of the NIC measurement. Older silver snapshots lack
+        # this field and must be refreshed before driving current network alerts.
+        if "NetworkSampleUTC" in net_df.columns:
+            sample_time = F.col("NetworkSampleUTC")
+            net_df = net_df.filter((sample_time > start) & (sample_time <= end))
+        else:
+            net_df = net_df.limit(0)
         net_stats = net_df.groupBy("GatewayObjectId").agg(
             F.avg("BytesTotalPerSec_max").alias("nic_bytes_per_sec_avg"),
             F.avg("LatencyMs_PBIRelay").alias("latency_ms_avg"),
@@ -159,11 +173,7 @@ def build_gold_gateway_health():
     health = heartbeat
 
     if query_stats is not None:
-        # Get most recent 5-min window stats per node
-        latest_window = Window.partitionBy("GatewayObjectId").orderBy(F.col("window_5min").desc())
-        qs_latest = query_stats.withColumn("_rn", F.row_number().over(latest_window)) \
-                               .filter(F.col("_rn") == 1).drop("_rn", "window_5min")
-        health = health.join(qs_latest, on="GatewayObjectId", how="left")
+        health = health.join(query_stats, on="GatewayObjectId", how="left")
 
     if cpu_mem is not None:
         health = health.join(cpu_mem, on="GatewayObjectId", how="left")
@@ -317,6 +327,126 @@ def build_gold_cluster_load():
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# SCD Type 2 engine — roadmap T5
+#
+# The previous implementation was labelled SCD2 and behaved as SCD1: it
+# overwrote the table with the latest snapshot on every run, so every gateway
+# version change, status change, and cluster re-membership in the fleet's
+# history was silently destroyed. The "fleet history" the report claims to show
+# never existed beyond the most recent run.
+#
+# WHY A FULL RECOMPUTE, NOT DeltaTable.merge()
+# --------------------------------------------
+# The canonical Delta SCD2 pattern uses a two-branch MERGE with a null-mergeKey
+# union to close-and-insert in one pass. It is the right call for a large
+# dimension. This one is tens-to-hundreds of gateway nodes -- the entire table
+# fits comfortably in memory -- so a full recompute is semantically identical,
+# far easier to reason about, and (critically) exercises the SAME code path
+# under the parquet-backed local test harness as under Delta in Fabric. A MERGE
+# implementation would be untestable without a Delta JAR, which is exactly how
+# the original STUB survived unnoticed.
+#
+# Revisit if the dimension ever exceeds ~1e6 rows.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Attributes whose change opens a new version. Deliberately excludes
+# valid_from/valid_to/is_current (SCD bookkeeping) and _partition_date.
+SCD2_TRACKED_COLS = [
+    "GatewayClusterId",
+    "GatewayClusterName",
+    "GatewayNodeName",
+    "Version",
+    "Status",
+    "DatasourceCount",
+]
+SCD2_KEY = "GatewayObjectId"
+
+
+def scd2_apply(existing, incoming):
+    """Apply SCD Type 2 semantics and return the FULL new dimension content.
+
+    ``existing`` may be None (first run). ``incoming`` is the latest snapshot,
+    one row per key, already shaped with valid_from / valid_to / is_current.
+
+    Guarantees, each asserted by test_medallion_spark.py:
+      * exactly one is_current=True row per key
+      * a tracked-attribute change closes the prior row (valid_to set to the new
+        row's valid_from) and opens a new one -- history is never destroyed
+      * an unchanged key keeps its ORIGINAL valid_from (the version did not
+        restart just because we looked again)
+      * a key that stops reporting keeps its current row open; disappearing from
+        an inventory snapshot is not evidence the node was decommissioned, and
+        gateway-offline alerting already covers the liveness case
+    """
+    if existing is None:
+        return incoming
+
+    # Rows already closed are immutable history -- never touched again.
+    historical = existing.filter(F.col("is_current") == False)  # noqa: E712
+    open_rows = existing.filter(F.col("is_current") == True)  # noqa: E712
+
+    changed_expr = None
+    for c in SCD2_TRACKED_COLS:
+        # Null-safe inequality: <=> is null-safe equality, so NOT(a <=> b) is a
+        # correct "differs, treating null as a value" test. A plain != returns
+        # null when either side is null and the row would be silently skipped.
+        cmp = ~F.col(f"cur.{c}").eqNullSafe(F.col(f"new.{c}"))
+        changed_expr = cmp if changed_expr is None else (changed_expr | cmp)
+
+    joined = open_rows.alias("cur").join(
+        incoming.alias("new"), on=SCD2_KEY, how="full_outer"
+    )
+
+    # After a full_outer join on a shared key column the key is coalesced, so
+    # side presence must be detected via a non-key column that is guaranteed
+    # non-null on each side. valid_from is never null in either frame.
+    present_cur = F.col("cur.valid_from").isNotNull()
+    present_new = F.col("new.valid_from").isNotNull()
+
+    _cols = [SCD2_KEY] + SCD2_TRACKED_COLS + ["valid_from", "valid_to", "is_current"]
+
+    def _pick(side, **overrides):
+        out = []
+        for c in _cols:
+            if c in overrides:
+                out.append(overrides[c].alias(c))
+            elif c == SCD2_KEY:
+                out.append(F.col(SCD2_KEY))
+            else:
+                out.append(F.col(f"{side}.{c}").alias(c))
+        return out
+
+    # 1. Unchanged, still reporting -> keep the existing open row untouched.
+    unchanged = joined.filter(
+        present_cur & present_new & ~changed_expr
+    ).select(*_pick("cur"))
+
+    # 2. Changed -> close the old row, open a new one.
+    closed = joined.filter(present_cur & present_new & changed_expr).select(
+        *_pick(
+            "cur",
+            valid_to=F.col("new.valid_from"),
+            is_current=F.lit(False).cast(BooleanType()),
+        )
+    )
+    reopened = joined.filter(present_cur & present_new & changed_expr).select(
+        *_pick("new")
+    )
+
+    # 3. Brand-new key -> open its first version.
+    brand_new = joined.filter(~present_cur & present_new).select(*_pick("new"))
+
+    # 4. Stopped reporting -> leave the open row open (see docstring).
+    dormant = joined.filter(present_cur & ~present_new).select(*_pick("cur"))
+
+    return historical.select(*_cols).unionByName(
+        unchanged
+    ).unionByName(closed).unionByName(reopened).unionByName(
+        brand_new
+    ).unionByName(dormant)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # GOLD 4: gold_dim_gateway — Slowly Changing Dimension (SCD Type 2)
 #
 # Tracks gateway node properties over time to detect version changes,
@@ -335,18 +465,36 @@ def build_gold_dim_gateway():
     current_state = inv_df.withColumn("_rn", F.row_number().over(latest_window)) \
                           .filter(F.col("_rn") == 1).drop("_rn")
 
-    dim = current_state.select(
+    incoming = current_state.select(
         "GatewayObjectId", "GatewayClusterId", "GatewayClusterName",
         "GatewayNodeName", "Version", "Status", "DatasourceCount",
         F.col("CollectedAtUTC").alias("valid_from"),
         F.lit(None).cast(TimestampType()).alias("valid_to"),
         F.lit(True).cast(BooleanType()).alias("is_current"),
-    ).withColumn("_partition_date", F.to_date(F.col("valid_from")))
+    )
 
-    # [STUB] Full SCD2 merge requires DeltaTable.merge() to handle
-    # version changes correctly. Simplified here to overwrite current.
-    # In Phase 5: implement proper SCD2 merge on GatewayObjectId + Version.
-    write_gold(dim, "gold_dim_gateway", partition_cols=["_partition_date"])
+    existing = read_silver("gold_dim_gateway")
+    dim = scd2_apply(existing, incoming).withColumn(
+        "_partition_date", F.to_date(F.col("valid_from"))
+    )
+
+    # Parquet cannot overwrite a path still present in its input lineage.
+    # The dimension is bounded by fleet size. Materialize it before replacing it.
+    if existing is None or _TABLE_FORMAT == "delta":
+        write_gold(dim, "gold_dim_gateway", partition_cols=["_partition_date"])
+    else:
+        snapshot = dim.localCheckpoint(eager=True)
+        try:
+            write_gold(snapshot, "gold_dim_gateway", partition_cols=["_partition_date"])
+        finally:
+            snapshot.unpersist()
+
+
+
+def build_gold_mashup_health():
+    samples = read_silver("bronze_mashup_processes")
+    if samples is not None:
+        write_gold(gold_mashup_health(samples), "gold_mashup_health")
 
 
 # ── ENTRY POINT ──────────────────────────────────────────────────────────────
@@ -358,4 +506,5 @@ if __name__ == "__main__" or os.environ.get("GATEWAYMON_AUTORUN", "1") != "0":
     build_gold_query_performance()
     build_gold_cluster_load()
     build_gold_dim_gateway()
+    build_gold_mashup_health()
     print("=== 03_gold_aggregate.py complete ===")
