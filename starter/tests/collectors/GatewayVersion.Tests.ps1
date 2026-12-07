@@ -115,3 +115,16 @@ Describe 'Get-GatewayVersionStaleness' {
         }
     }
 }
+
+Describe 'Expiry normalization' {
+    It 'preserves instants across offsets, typed UTC and offsetless UTC inputs' {
+        $utc = [datetime]::new(2026, 3, 11, 0, 30, 0, [DateTimeKind]::Utc)
+        foreach ($raw in @($utc, $utc.ToLocalTime(), [datetimeoffset]'2026-03-11T06:00:00+05:30',
+                '2026-03-11T06:00:00+05:30', '2026-03-11T00:30:00')) {
+            $result = ConvertTo-GatewayExpiryUtc $raw
+            $result.Ticks | Should -Be $utc.Ticks
+            $result.Kind | Should -Be 'Utc'
+        }
+        ConvertTo-GatewayExpiryUtc 'invalid date' | Should -BeNullOrEmpty
+    }
+}

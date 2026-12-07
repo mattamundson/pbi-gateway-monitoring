@@ -619,6 +619,54 @@ drift = spark.read.parquet(bronze.BRONZE_PATH + "/bronze_schema_warnings").colle
 check(len(drift) == 2 and any(r.added_columns == "NewField" and "DataSource" in r.missing_columns
                               for r in drift), "Added and missing source fields persist before normalization")
 
+bronze.ingest_gateway_logs_via_lib()
+check(spark.read.parquet(bronze.BRONZE_PATH + "/bronze_schema_warnings").count() == 2,
+      "Replaying unchanged CSV headers preserves the original two drift observations")
+
+# Every timestamp and inventory envelope below is synthetic.
+clock_inputs = spark.createDataFrame([
+    ("fast", logs, t(1), "OK", 0, [], 0, 1),
+    ("wild", logs, t(120), "OK", 0, [], 0, 1),
+], bronze.HEALTH_SCHEMA)
+clock_rows = bronze.collector_health_snapshot(clock_inputs, [], t(0), 60).where(
+    F.col("CollectorName") == logs).collect()
+check({(r.GatewayHostName, r.Status, r.ClockSkewExceeded) for r in clock_rows} ==
+      {("fast", "OK", False), ("wild", "DEGRADED", True)}, "Minor clock skew is tolerated and extreme skew stays visible")
+
+inv_landing = Path(_ROOT) / "inventory-shapes"
+inv_landing.mkdir()
+bronze.LANDING_PATH = str(inv_landing)
+bronze.BRONZE_PATH = str(inv_landing / "tables")
+import json as sample_json
+def envelope(name, nodes, sources):
+    (inv_landing / f"gateway_inventory_{name}.json").write_text(sample_json.dumps(
+        {"CollectedAtUtc": "2026-07-02T10:00:00Z", "Inventory": nodes, "Datasources": sources}))
+envelope("singleton", {"GatewayObjectId": "single", "Status": "Live"}, {"DatasourceId": "ds1", "Status": "ProbeFailed", "StatusSource": "probe-failed"})
+envelope("array", [{"GatewayObjectId": "array", "Status": "Live"}], [{"DatasourceId": "ds2", "Status": "Error", "StatusSource": "probe"}])
+envelope("empty", [], [])
+bronze.ingest_gateway_inventory()
+bronze.ingest_gateway_datasources()
+read_inventory = lambda name: spark.read.parquet(bronze.BRONZE_PATH + "/" + name)
+check({r.GatewayObjectId for r in read_inventory("bronze_gateway_inventory").collect()} == {"single", "array"},
+      "Singletons and arrays survive the same inventory batch")
+check(sorted(r.inventory_count for r in read_inventory("bronze_inventory_observations").collect()) == [0, 1, 1],
+      "A valid empty inventory is a recorded zero observation")
+cred_rule = next(rule["condition"] for rule in rules if rule["name"] == "credential-drift")
+check([r.DatasourceId for r in read_inventory("bronze_gateway_datasources").where(cred_rule).collect()] == ["ds2"],
+      "A failed probe is separate from a measured non-Live datasource")
+# Fabric %run may supply helpers as globals without an importable module.
+from unittest.mock import patch
+import builtins
+real_import = builtins.__import__
+def no_gateway_module(name, *args, **kwargs):
+    if name == "gateway_bronze_lib":
+        raise ModuleNotFoundError(name)
+    return real_import(name, *args, **kwargs)
+with patch("builtins.__import__", side_effect=no_gateway_module), patch.dict(os.environ, {"GATEWAYMON_EXPECTED_HOSTS": "never"}):
+    bronze.ingest_collector_health()
+check({r.Status for r in read_inventory("bronze_collector_health").collect()} == {"MISSING"},
+      "Health ingest completes with a %run-injected helper and no matching files")
+
 # SUMMARY
 # ═════════════════════════════════════════════════════════════════════════════
 print("\n" + "=" * 70)

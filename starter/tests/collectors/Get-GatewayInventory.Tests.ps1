@@ -150,6 +150,29 @@ Describe 'Get-GatewayInventory' {
         }
     }
 
+    Context 'expiry timestamp normalization' {
+        It 'normalizes an offset timestamp and preserves an explicitly expired verdict' {
+            Set-CommonMocks
+            $member = New-FakeMember
+            $member | Add-Member -NotePropertyName ExpiryDate -NotePropertyValue ([datetimeoffset]'2020-03-11T00:30:00+05:30')
+            $cluster = New-FakeCluster -Members @($member)
+            Mock Get-DataGatewayCluster { @($cluster) }
+            Mock Get-DataGatewayClusterDatasource { @() }
+            $run = Invoke-Collector
+            $run.Result.Inventory[0].VersionVerdict | Should -Be 'Expired'
+        }
+        It 'records invalid expiry as unknown even on the newest installed version' {
+            Set-CommonMocks
+            $member = New-FakeMember
+            $member | Add-Member -NotePropertyName ExpiryDate -NotePropertyValue 'invalid date'
+            $cluster = New-FakeCluster -Members @($member)
+            Mock Get-DataGatewayCluster { @($cluster) }
+            Mock Get-DataGatewayClusterDatasource { @() }
+            $run = Invoke-Collector
+            $run.Result.Inventory[0].VersionVerdict | Should -Be 'Unknown'
+        }
+    }
+
     Context 'datasource status (T11 regression: GatewayClusterDatasource has no Status property)' {
 
         It 'records StatusSource=probe and the real status when the probe succeeds' {

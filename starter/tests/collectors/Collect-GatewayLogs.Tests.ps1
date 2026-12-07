@@ -41,9 +41,9 @@ BeforeAll {
         $cfgPath = New-Config -LogPath $LogRoot
         $splat = @{ OutputPath = $out; ConfigPath = $cfgPath } + $Params
         $stdout = & $script:Collector @splat -WarningAction SilentlyContinue 2>&1
-        $file = [System.IO.Directory]::GetFiles($out, 'gateway_logs_*.json') | Select-Object -First 1
+        $files = [System.IO.Directory]::GetFiles($out, 'gateway_logs_*.json')
         return @{
-            Result    = if ($file) { [System.IO.File]::ReadAllText($file) | ConvertFrom-Json } else { $null }
+            Result    = @($files | ForEach-Object { [System.IO.File]::ReadAllText($_) | ConvertFrom-Json })
             OutputDir = $out
             StdOut    = $stdout
             ExitCode  = $LASTEXITCODE
@@ -116,6 +116,27 @@ Describe 'Collect-GatewayLogs' {
             $health = Get-ChildItem $out2 -Filter 'collector_health_*.json' | Select-Object -First 1
             (Get-Content $health.FullName -Raw | ConvertFrom-Json).Status | Should -Be 'OK'
             $file2.Count | Should -Be 0 -Because 'no file changed since the watermark, so nothing should be staged'
+        }
+
+        It 'stages readable files, retries a locked sibling, and never duplicates a successful file version' {
+            $root = New-LogRoot
+            $blocked = New-GatewayLogFile -Dir $root -Name 'Gateway_QueryExecutionReport_blocked.log'
+            New-GatewayLogFile -Dir $root -Name 'Gateway_QueryStartReport_good.log'
+            $held = [System.IO.File]::Open($blocked, 'Open', 'ReadWrite', 'None')
+            try {
+                $first = Invoke-Collector -LogRoot $root
+                $first.ExitCode | Should -Be 1
+                $first.Result.Count | Should -Be 1
+                $first.Result[0].LogType | Should -Be 'QueryStart'
+                $saved = Get-Watermark $first.OutputDir
+                $saved.CompletedFileVersions.Count | Should -Be 1
+            } finally { $held.Dispose() }
+            $cfg = New-Config -LogPath $root
+            & $script:Collector -OutputPath $first.OutputDir -ConfigPath $cfg | Out-Null
+            $LASTEXITCODE | Should -Be 0
+            ([System.IO.Directory]::GetFiles($first.OutputDir, 'gateway_logs_*.json')).Count | Should -Be 2
+            & $script:Collector -OutputPath $first.OutputDir -ConfigPath $cfg | Out-Null
+            ([System.IO.Directory]::GetFiles($first.OutputDir, 'gateway_logs_*.json')).Count | Should -Be 2
         }
 
         It 'stages only the file newer than the watermark, not the older one already processed' {

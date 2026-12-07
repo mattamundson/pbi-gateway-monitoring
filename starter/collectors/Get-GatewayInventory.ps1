@@ -207,10 +207,8 @@ try {
                 # Current -- computed by the pure, unit-tested helper.
                 $memberExpiry = $null
                 if ($member.PSObject.Properties['ExpiryDate'] -and $member.ExpiryDate) {
-                    $parsedExpiry = [datetime]::MinValue
-                    if ([datetime]::TryParse("$($member.ExpiryDate)", [ref]$parsedExpiry)) {
-                        $memberExpiry = $parsedExpiry.ToUniversalTime()
-                    }
+                    $memberExpiry = ConvertTo-GatewayExpiryUtc $member.ExpiryDate
+                    if ($null -eq $memberExpiry) { $collectionErrors += "Unrecognized expiry date for gateway $($member.Id)" }
                 }
                 $staleness = Get-GatewayVersionStaleness `
                     -InstalledVersion "$($member.Version)" `
@@ -243,7 +241,7 @@ try {
                     LatestAvailableVersion = $latestAvailableVersion
                     VersionsBehind         = $staleness.VersionsBehind
                     DaysUntilExpiry        = $staleness.DaysUntilExpiry
-                    VersionVerdict         = $staleness.Verdict   # Expired/ExpiringSoon/Stale/Behind/Current/Unknown
+                    VersionVerdict         = if ($member.PSObject.Properties['ExpiryDate'] -and $member.ExpiryDate -and $null -eq $memberExpiry) { 'Unknown' } else { $staleness.Verdict }   # Expired/ExpiringSoon/Stale/Behind/Current/Unknown
                     # DatasourceCount is a CLUSTER-level fact, not a node one --
                     # Datasources hangs off the cluster object, not the member.
                     DatasourceCount        = if ($cluster.PSObject.Properties['Datasources'] -and $null -ne $cluster.Datasources) { @($cluster.Datasources).Count } else { $null }

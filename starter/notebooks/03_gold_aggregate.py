@@ -151,13 +151,9 @@ def build_gold_gateway_health(as_of=None):
     # ── Network stats ─────────────────────────────────────────────────────
     net_stats = None
     if net_df is not None:
-        # Use the timestamp of the NIC measurement. Older silver snapshots lack
-        # this field and must be refreshed before driving current network alerts.
-        if "NetworkSampleUTC" in net_df.columns:
-            sample_time = F.col("NetworkSampleUTC")
-            net_df = net_df.filter((sample_time > start) & (sample_time <= end))
-        else:
-            net_df = net_df.limit(0)
+        # Silver already selected the nearest NIC sample for each query.
+        event_time = F.col("QueryExecutionEndTimeUTC")
+        net_df = net_df.filter((event_time > start) & (event_time <= end))
         net_stats = net_df.groupBy("GatewayObjectId").agg(
             F.avg("BytesTotalPerSec_max").alias("nic_bytes_per_sec_avg"),
             F.avg("LatencyMs_PBIRelay").alias("latency_ms_avg"),
@@ -200,6 +196,37 @@ def build_gold_gateway_health(as_of=None):
 # GOLD 2: gold_query_performance
 # Per-datasource hourly aggregates for the Query Saturation report page
 # ─────────────────────────────────────────────────────────────────────────────
+def build_gold_query_windows(as_of=None):
+    """Reconcile completed event-time windows from the retained Silver query snapshot."""
+    queries = read_silver("silver_query_execution")
+    if queries is None:
+        return
+    cutoff = F.lit(as_of or datetime.now(timezone.utc))
+    windows = (
+        queries.filter(F.col("GatewayObjectId").isNotNull() & F.col("QueryExecutionEndTimeUTC").isNotNull())
+        .groupBy("GatewayObjectId", F.window("QueryExecutionEndTimeUTC", "5 minutes"))
+        .agg(F.count("*").alias("query_count_5min"),
+             F.sum(F.when(F.col("Success") == False, 1).otherwise(0)).alias("error_count_5min"),
+             F.avg("QueryExecutionDuration").alias("duration_avg_ms"),
+             F.expr("percentile_approx(QueryExecutionDuration, 0.95)").alias("duration_p95_ms"))
+        .select("*", F.col("window.start").alias("window_start_utc"), F.col("window.end").alias("window_end_utc"))
+        .drop("window").filter(F.col("window_end_utc") <= cutoff)
+        .withColumn("error_rate_pct", F.round(100 * F.col("error_count_5min") / F.col("query_count_5min"), 2))
+    )
+    name = "gold_gateway_query_windows"
+    if _TABLE_FORMAT != "delta":
+        write_gold(windows, name)
+        return
+    path = f"{GOLD_PATH}/{name}"
+    windows.limit(0).write.format("delta").mode("ignore").save(path)
+    keys = ["GatewayObjectId", "window_start_utc"]
+    match = " AND ".join(f"t.{key} = s.{key}" for key in keys)
+    unchanged = " AND ".join(f"(t.{c} <=> s.{c})" for c in windows.columns if c not in keys)
+    (DeltaTable.forPath(spark, path).alias("t").merge(windows.alias("s"), match)
+     .whenMatchedUpdateAll(condition=f"NOT ({unchanged})")
+     .whenNotMatchedInsertAll().whenNotMatchedBySourceDelete().execute())
+
+
 def build_gold_query_performance():
     print("[gold_query_performance] Building...")
 
@@ -491,10 +518,28 @@ def build_gold_dim_gateway():
 
 
 
-def build_gold_mashup_health():
+    # Direct Lake needs a physical entity with one key on the one-side of both relationships.
+    history = read_silver("gold_dim_gateway")
+    current = history.filter("is_current").select(
+        "GatewayObjectId", "GatewayClusterId", "GatewayClusterName", "GatewayNodeName",
+        F.col("Status").alias("status_current"), "Version")
+    invalid = current.groupBy("GatewayObjectId").count().filter("GatewayObjectId IS NULL OR count > 1")
+    if not invalid.isEmpty():
+        raise ValueError("Current gateway dimension requires one non-null row per gateway")
+    write_gold(current, "gold_dim_gateway_current")
+
+
+def build_gold_mashup_health(as_of=None):
     samples = read_silver("bronze_mashup_processes")
     if samples is not None:
-        write_gold(gold_mashup_health(samples), "gold_mashup_health")
+        end = as_of or datetime.now(timezone.utc)
+        minutes = int(os.environ.get("GATEWAYMON_MASHUP_MAX_AGE_MINUTES", "15"))
+        if minutes < 1:
+            raise ValueError("Mashup freshness must be at least one minute")
+        stamp = F.col("CollectedAtUTC")
+        recent = samples.filter((stamp > F.lit(end - timedelta(minutes=minutes))) & (stamp <= F.lit(end)))
+        latest = recent.withColumn("_latest", F.max(stamp).over(Window.partitionBy("HostName")))
+        write_gold(gold_mashup_health(latest.filter(stamp == F.col("_latest"))), "gold_mashup_health")
 
 
 # ── ENTRY POINT ──────────────────────────────────────────────────────────────
@@ -503,6 +548,7 @@ def build_gold_mashup_health():
 if __name__ == "__main__" or os.environ.get("GATEWAYMON_AUTORUN", "1") != "0":
     print(f"=== 03_gold_aggregate.py starting at {datetime.now(timezone.utc).isoformat()} ===")
     build_gold_gateway_health()
+    build_gold_query_windows()
     build_gold_query_performance()
     build_gold_cluster_load()
     build_gold_dim_gateway()

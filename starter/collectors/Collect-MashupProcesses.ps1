@@ -109,6 +109,6 @@ Write-Host "Wrote $($records.Count) process record(s) -> $outFile"
 # from a healthy 0-process run whether Get-Process enumeration was denied, the process
 # patterns stopped matching after a gateway upgrade, or it genuinely found nothing.
 . (Join-Path $PSScriptRoot 'CollectorHealth.ps1')
-Write-CollectorHealth -AllowEmpty -CollectorName 'Collect-MashupProcesses' -OutputPath $OutDir `
+Write-CollectorHealth -CollectorName 'Collect-MashupProcesses' -OutputPath $OutDir `
     -CollectionErrors $collectionErrors -CollectedAtUtc $collectedAtUtc `
     -RecordCount $records.Count
