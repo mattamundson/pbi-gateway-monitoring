@@ -587,6 +587,8 @@ EXPECTED_TABLES = [
     "gold_query_performance",
     "gold_cluster_load",
     "gold_dim_gateway",
+    "gold_dim_gateway_current",
+    "gold_gateway_query_windows",
 ]
 
 # [Unverified] Fabric notebook default lakehouse table path

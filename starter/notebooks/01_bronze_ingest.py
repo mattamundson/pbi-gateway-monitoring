@@ -461,11 +461,13 @@ def ingest_gateway_logs_via_lib():
                 groups.setdefault(header, []).append(file.path)
         for header, paths in groups.items():
             normalized = {contract[c][0] if c in contract else c: None for c in header}
-            _emit_schema_warnings([normalized], contract, log_type)
             if log_type == "QueryExecution":
                 frame = cast_query_execution(read_gateway_csv(spark, paths, rename_map=QUERY_EXECUTION_RENAME))
             else:
                 frame = add_artifact_identity(read_gateway_csv(spark, paths))
+            if frame.isEmpty():
+                continue
+            _emit_schema_warnings([normalized], contract, log_type)
             if timestamp in frame.columns:
                 frame = frame.withColumn(timestamp, F.to_timestamp(timestamp))
                 frame = add_partition_date(frame, timestamp)
@@ -725,7 +727,23 @@ def _emit_schema_warnings(records: list, known_cols: dict, log_type: str):
     df = spark.createDataFrame([row]).withColumn(
         "_partition_date", F.to_date(F.col("detected_at_utc"))
     )
-    _write_bronze_delta(df, "bronze_schema_warnings", ["_partition_date"])
+    # A persistent schema difference is one incident per distinct shape.
+    # Preserve its first observation on reruns. Historic rows predate this policy.
+    target = f"{BRONZE_PATH}/bronze_schema_warnings"
+    keys = ["log_type", "severity", "missing_columns", "added_columns"]
+    df.limit(0).write.format(_TABLE_FORMAT).mode("ignore").partitionBy("_partition_date").save(target)
+    if _TABLE_FORMAT == "delta":
+        match = " AND ".join(f"t.{k} <=> s.{k}" for k in keys)
+        (DeltaTable.forPath(spark, target).alias("t").merge(df.alias("s"), match)
+         .whenNotMatchedInsertAll().execute())
+    else:
+        # Single-writer path used by the local Parquet harness.
+        exists = spark.read.schema(df.schema).format(_TABLE_FORMAT).load(target).filter(
+            (F.col("log_type") == log_type) & (F.col("severity") == row["severity"]) &
+            (F.col("missing_columns") == row["missing_columns"]) & (F.col("added_columns") == row["added_columns"]))
+        if not exists.isEmpty():
+            return
+        _write_bronze_delta(df, "bronze_schema_warnings", ["_partition_date"])
     print(
         f"[SCHEMA_WARN] persisted to bronze_schema_warnings "
         f"(severity={drift['severity']})"

@@ -97,6 +97,36 @@
         "_partition_date": "date"
       }
     },
+    "gold_gateway_query_windows": {
+      "materialized": true,
+      "grain": "one gateway per completed five-minute UTC event-time window",
+      "columns": {
+        "GatewayObjectId": "string",
+        "query_count_5min": "long",
+        "error_count_5min": "long",
+        "duration_avg_ms": "double",
+        "duration_p95_ms": "double",
+        "error_rate_pct": {
+          "type": "double",
+          "scale": "percent-0-100",
+          "note": "PERCENT, not fraction. A rule written against a 0-1 fraction fires on virtually every window."
+        },
+        "window_start_utc": "timestamp",
+        "window_end_utc": "timestamp"
+      }
+    },
+    "gold_dim_gateway_current": {
+      "materialized": true,
+      "grain": "one current row per GatewayObjectId",
+      "columns": {
+        "GatewayObjectId": "string",
+        "GatewayClusterId": "string",
+        "GatewayClusterName": "string",
+        "GatewayNodeName": "string",
+        "status_current": "string",
+        "Version": "string"
+      }
+    },
     "gold_dim_gateway": {
       "materialized": true,
       "grain": "GatewayObjectId x version-validity-interval (SCD2)",

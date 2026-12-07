@@ -43,7 +43,7 @@ rules against Delta tables.
 | 2 | `spool-disk-forecast-low` | #9 disk spooler surprises (proactive) | `gold_predictions` | **disabled** |
 | 3 | `spool-disk-critical-remediate` | #9 disk spooler surprises (remediation) | `bronze_disk_spool` | live |
 | 4 | `credential-drift` | #10 credential state drift | `bronze_gateway_datasources` | live |
-| 5 | `error-rate-spike` | #2 unified failure triage | `gold_gateway_health` | live |
+| 5 | `error-rate-spike` | #2 unified failure triage | `gold_gateway_query_windows` | live |
 | 6 | `cpu-anomaly` | #5 mashup CPU/memory bloat | `gold_predictions` | **disabled** |
 | 7 | `mashup-container-runaway` | #5 mashup memory/CPU bloat, per-process visibility | `gold_mashup_health` | live |
 | 8 | `schema-drift` | #4 gateway upgrades silently change log columns | `bronze_schema_warnings` | live |
@@ -168,8 +168,8 @@ Was 'datasource_status != Online' -- a column that exists nowhere, compared to a
 
 **Pain point:** #2 unified failure triage  
 **Tier:** 1  
-**Source table:** `gold_gateway_health`  
-**Grouping:** per GatewayObjectId
+**Source table:** `gold_gateway_query_windows`  
+**Grouping:** per GatewayObjectId and window_start_utc
 
 The query_count_5min > 10 leg is deliberate: without a volume floor, a single failure in a 2-query window reads as a 50% error rate and pages someone at 3am over nothing.
 
@@ -179,13 +179,13 @@ WHEN error_rate_pct > 25 AND query_count_5min > 10
 
 **Action:** `notify` -> Teams
 
-> Gateway {GatewayObjectId} error rate {error_rate_pct}% over {query_count_5min} queries in 5m (avg {duration_avg_ms}ms, p95 {duration_p95_ms}ms).
+> Gateway {GatewayObjectId} error rate {error_rate_pct}% over {query_count_5min} queries in window starting {window_start_utc} (avg {duration_avg_ms}ms, p95 {duration_p95_ms}ms).
 
 **Remediation.** Open the report's Failure Triage page for this gateway. Common causes in order of frequency: datasource connectivity, credential expiry (cross-check the credential-drift rule), network timeout (cross-check network-saturation).
 
 <details><summary>Fix history</summary>
 
-Was 'failure_rate_5m > 0.25 AND query_count_5m > 10' against bronze_query_execution. Neither column existed on any table; the correct columns are error_rate_pct and query_count_5min on gold_gateway_health. error_rate_pct is PERCENT-scaled, so the intended 25% threshold is 25, not 0.25 -- as originally written it would have fired on any window with a single error. The validator's scale check now blocks that specific confusion.
+Was 'failure_rate_5m > 0.25 AND query_count_5m > 10' against bronze_query_execution. Neither column existed on any table; the correct columns are error_rate_pct and query_count_5min on gold_gateway_query_windows. error_rate_pct is PERCENT-scaled, so the intended 25% threshold is 25, not 0.25 -- as originally written it would have fired on any window with a single error. The validator's scale check now blocks that specific confusion.
 
 </details>
 
@@ -260,7 +260,7 @@ A gateway version upgrade can rename or drop a column in the CSV logs. The schem
 ```
 WHEN severity != 'added'
 
-Transition: fires on any new row -- rows are written ONLY when drift is detected, so every row is actionable by construction
+Transition: one notification per distinct missing or changed header signature; unchanged headers retain their first observation
 ```
 
 **Action:** `notify` -> Teams
