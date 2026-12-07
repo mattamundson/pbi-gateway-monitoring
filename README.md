@@ -1,6 +1,6 @@
 # Microsoft Fabric gateway monitoring
 
-This project collects Power BI gateway telemetry, correlates query failures in PySpark, and builds Delta tables for reporting. The quickest way to review the code is the tenant inventory demo. It runs locally with Python 3.12 and synthetic data. A Fabric subscription and credentials are unnecessary.
+I built this project to investigate failed Power BI refreshes. It brings gateway query logs, refresh history, and Windows events together in PySpark so an operator can see which records share a request ID and which only occurred close together. The pipeline writes Delta tables for reporting. The quickest way to review the code is the tenant inventory demo. It runs locally with Python 3.12 and synthetic data. A Fabric subscription and credentials are unnecessary.
 
 ## Five-minute review
 
