@@ -91,19 +91,19 @@
       "name": "error-rate-spike",
       "tier": 1,
       "pain": "#2 unified failure triage",
-      "source_object": "gold_gateway_health (5-minute rolling window)",
-      "source_table": "gold_gateway_health",
+      "source_object": "gold_gateway_query_windows (completed five-minute UTC event-time windows)",
+      "source_table": "gold_gateway_query_windows",
       "condition": "error_rate_pct > 25 AND query_count_5min > 10",
-      "grouping": "per GatewayObjectId",
+      "grouping": "per GatewayObjectId and window_start_utc",
       "background": "The query_count_5min > 10 leg is deliberate: without a volume floor, a single failure in a 2-query window reads as a 50% error rate and pages someone at 3am over nothing.",
       "remediation": "Open the report's Failure Triage page for this gateway. Common causes in order of frequency: datasource connectivity, credential expiry (cross-check the credential-drift rule), network timeout (cross-check network-saturation).",
       "action": {
         "type": "notify",
         "channels": ["Teams"],
-        "message": "Gateway {GatewayObjectId} error rate {error_rate_pct}% over {query_count_5min} queries in 5m (avg {duration_avg_ms}ms, p95 {duration_p95_ms}ms)."
+        "message": "Gateway {GatewayObjectId} error rate {error_rate_pct}% over {query_count_5min} queries in window starting {window_start_utc} (avg {duration_avg_ms}ms, p95 {duration_p95_ms}ms)."
       },
       "autonomous": true,
-      "_fixed": "Was 'failure_rate_5m > 0.25 AND query_count_5m > 10' against bronze_query_execution. Neither column existed on any table; the correct columns are error_rate_pct and query_count_5min on gold_gateway_health. error_rate_pct is PERCENT-scaled, so the intended 25% threshold is 25, not 0.25 -- as originally written it would have fired on any window with a single error. The validator's scale check now blocks that specific confusion.",
+      "_fixed": "Was 'failure_rate_5m > 0.25 AND query_count_5m > 10' against bronze_query_execution. Neither column existed on any table; the correct columns are error_rate_pct and query_count_5min on gold_gateway_query_windows. error_rate_pct is PERCENT-scaled, so the intended 25% threshold is 25, not 0.25 -- as originally written it would have fired on any window with a single error. The validator's scale check now blocks that specific confusion.",
       "_deferred": "The original action was run_notebook llm_alert_enrichment (LLM root-cause enrichment). Downgraded to notify: that notebook does not exist. Restore when the Data Agent explanation layer lands (roadmap T44)."
     },
     {
@@ -151,7 +151,7 @@
       "source_table": "bronze_schema_warnings",
       "condition": "severity != 'added'",
       "grouping": "per log_type",
-      "transition": "fires on any new row -- rows are written ONLY when drift is detected, so every row is actionable by construction",
+      "transition": "one notification per distinct missing or changed header signature; unchanged headers retain their first observation",
       "background": "A gateway version upgrade can rename or drop a column in the CSV logs. The schema-adaptive parser absorbs the change without failing, which is correct for availability but means the change is otherwise INVISIBLE -- downstream silver transforms and DAX measures reference columns by name and start returning nulls with no error. This is pain point #4, and until roadmap T7 the signal was print()ed to notebook stdout and discarded.",
       "remediation": "Compare missing_columns against the current gateway version's documented schema (https://learn.microsoft.com/en-us/data-integration/gateway/service-gateway-performance). If a column was renamed, add the mapping to the parser's column contract. If dropped, audit which silver transforms and DAX measures reference it -- they are now silently producing nulls.",
       "action": {

@@ -105,12 +105,12 @@ def table_tmdl(tname, cols):
     for c, dt in cols:
         lines.append(col_block(c, dt))
         lines.append("\n")
-    # DirectLake partition stub (entity name = the OneLake gold table)
+    entity = "gold_dim_gateway_current" if tname == "gold_dim_gateway" else tname
     lines.append(
         f"\tpartition {tname} = entity\n"
         f"\t\tmode: directLake\n"
         f"\t\tsource\n"
-        f"\t\t\tentityName: {tname}\n"
+        f"\t\t\tentityName: {entity}\n"
         f"\t\t\texpressionSource: DatabaseQuery\n"
     )
     return "".join(lines)

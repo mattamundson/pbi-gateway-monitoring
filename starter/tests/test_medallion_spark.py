@@ -603,6 +603,10 @@ drift = spark.read.parquet(bronze.BRONZE_PATH + "/bronze_schema_warnings").colle
 check(len(drift) == 2 and any(r.added_columns == "NewField" and "DataSource" in r.missing_columns
                               for r in drift), "Added and missing source fields persist before normalization")
 
+bronze.ingest_gateway_logs_via_lib()
+check(spark.read.parquet(bronze.BRONZE_PATH + "/bronze_schema_warnings").count() == 2,
+      "Replaying unchanged CSV headers preserves the original two drift observations")
+
 # SUMMARY
 # ═════════════════════════════════════════════════════════════════════════════
 print("\n" + "=" * 70)
