@@ -1,8 +1,27 @@
-# pbi-gateway-monitoring
+# Microsoft Fabric gateway monitoring
 
-**Fork-ready open-source accelerator for Fabric-native On-Premises Data Gateway observability — built on a two-pass evidence pipeline; pending live-tenant validation.**
+This project collects Power BI gateway telemetry, correlates query failures in PySpark, and builds Delta tables for reporting. The quickest way to review the code is the tenant inventory demo. It runs locally with Python 3.12 and synthetic data. A Fabric subscription and credentials are unnecessary.
 
-> **Status:** Reference architecture + locally-validated starter kit. The schema-adaptive parser (pain #4) is proven on real Spark via the notebook ingestion path (Fabric's Load-to-Tables shortcut still fails at platform schema-inference — see [`LIVE-TENANT-FINDINGS.md`](LIVE-TENANT-FINDINGS.md)). All other capabilities are implemented and locally tested on synthetic data. Live-tenant validation is open to the community. This is not a certified one-click product yet.
+## Five-minute review
+
+From the repository root:
+
+```sh
+python starter/tests/test_tenant_extract.py
+```
+
+The script prints `RESULT: ALL 4 TESTS PASSED` on success. It writes four JSON outputs in a temporary directory and checks their row counts.
+
+| Output | Rows |
+| --- | ---: |
+| Inventory | 4 |
+| Activity events | 24 |
+| Refreshable items | 6 |
+| Capacity samples | 60 |
+
+Trace one record: the [input fixture](starter/notebooks/00_tenant_extract.py) nests report `rp-1`, *Exec Dashboard*, inside workspace `ws-001`. The [inventory transform](starter/notebooks/01a_tenant_silver_gold.py) emits one row per item, preserving the workspace and its capacity, `cap-eastus`. The [test](starter/tests/test_tenant_extract.py) checks the output.
+
+For the gateway-log pipeline, follow the [silver correlation code](starter/notebooks/02_silver_correlate.py) into the [gold transforms](starter/notebooks/03_gold_aggregate.py). The [Spark integration test](starter/tests/test_medallion_spark.py) runs those transforms on local fixtures. [GitHub Actions](https://github.com/mattamundson/pbi-gateway-monitoring/actions/workflows/tests.yml) records the test runs. [Tenant findings](LIVE-TENANT-FINDINGS.md) describe the separately observed live behavior and remaining validation.
 
 > **New here / ready to test?** Start with the hand-holding pilot guide: [`docs/PILOT-GUIDE-START-HERE.md`](docs/PILOT-GUIDE-START-HERE.md) — a plain-English, step-by-step walkthrough to validate the flagship capability in ~30 minutes. Or see the condensed path: [`QUICKSTART.md`](QUICKSTART.md).
 >
