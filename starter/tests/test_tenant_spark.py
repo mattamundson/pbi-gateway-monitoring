@@ -10,7 +10,7 @@ local Spark engine (not the Spark-free mock in test_tenant_extract.py):
      many-NIC-sample window join collapses to ONE row (U15), using real Window fns.
 
 Requires: pyspark, delta-spark, Java 17. Skips gracefully if Spark can't start.
-Run:  python test_parser_spark.py  (this file mirrors that harness)
+Run:  python starter/tests/test_tenant_spark.py
 """
 import os
 import sys
@@ -89,6 +89,11 @@ def main():
     spec2.loader.exec_module(ext)
     tmp = tempfile.mkdtemp(prefix="tenant_spark_")
 
+    # Helpers must import without starting a Fabric pipeline against its cloud defaults.
+    os.environ["GATEWAYMON_AUTORUN"] = "0"
+    os.environ["GATEWAYMON_LAKEHOUSE_ROOT"] = tmp
+    os.environ["GATEWAYMON_TABLE_FORMAT"] = "delta" if _have_delta else "parquet"
+
     # 1) Tenant transforms -> real Spark DataFrame -> Delta/Parquet write
     print("Tier 2: tenant transforms -> Spark write")
     inv = tsg.transform_inventory([ext._mock_scan_result()])
@@ -138,6 +143,26 @@ def main():
         check("empty is legitimate null, not flagged", _v is None and _ok is True)
     except Exception as e:  # noqa: BLE001
         check(f"U14 cast checks loadable ({e})", False)
+
+    # Verify the production dimension writer against the same local storage engine.
+    from datetime import datetime
+    gold_spec = importlib.util.spec_from_file_location(
+        "gold", os.path.join(HERE, "..", "notebooks", "03_gold_aggregate.py"))
+    gold = importlib.util.module_from_spec(gold_spec)
+    gold_spec.loader.exec_module(gold)
+    schema = ("GatewayObjectId string, GatewayClusterId string, GatewayClusterName string, "
+              "GatewayNodeName string, Version string, Status string, DatasourceCount int, CollectedAtUTC timestamp")
+    start, upgrade = datetime(2026, 7, 1), datetime(2026, 7, 2)
+    tables = os.path.join(tmp, "Tables")
+    for version, observed_at in [("v1", start), ("v2", upgrade)]:
+        incoming = spark.createDataFrame([("one", "c1", "cluster", "node", version, "Live", 1, observed_at)], schema)
+        incoming.write.format(fmt).mode("append").save(os.path.join(tables, "bronze_gateway_inventory"))
+        gold.build_gold_dim_gateway()
+    gold.build_gold_dim_gateway()
+    versions = spark.read.format(fmt).load(os.path.join(tables, "gold_dim_gateway"))
+    history = [(r.Version, r.valid_from, r.valid_to, r.is_current) for r in versions.orderBy("valid_from").collect()]
+    check(f"Stored {fmt} version history survives an update and replay",
+          history == [("v1", start, upgrade, False), ("v2", upgrade, None, True)])
 
     spark.stop()
     if FAILS:
