@@ -46,6 +46,7 @@ desktop.ini
 .claude/
 .cursor/
 conversation/raw_session_context/
+docs/session-logs/raw/
 
 # --- Office binary exports (markdown is the source of truth; do not commit .docx) ---
 *.docx

@@ -320,12 +320,13 @@ _DISK_SCHEMA = StructType(
         StructField("SpoolDirSizeBytes", LongType()),
         StructField("AlertLevel", StringType()),
         StructField("StreamBeforeRequestCompletes_Warning", BooleanType()),
+        StructField("CollectedAtUTC", TimestampType()),
     ]
 )
 _disk_rows = [
-    ("GWHOST1", 45.0, 5_000_000, "OK", False),
-    ("GWHOST2", 12.0, 90_000_000, "WARN", True),
-    ("GWHOST3", 60.0, 2_000_000, "OK", False),
+    ("GWHOST1", 45.0, 5_000_000, "OK", False, t(0)),
+    ("GWHOST2", 12.0, 90_000_000, "WARN", True, t(0)),
+    ("GWHOST3", 60.0, 2_000_000, "OK", False, t(0)),
 ]
 bronze_disk = spark.createDataFrame(_disk_rows, _DISK_SCHEMA)
 write_bronze(bronze_disk, "bronze_disk_spool")

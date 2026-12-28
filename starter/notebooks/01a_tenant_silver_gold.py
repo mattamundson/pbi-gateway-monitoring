@@ -110,15 +110,13 @@ def _duration_seconds(start: str | None, end: str | None) -> float:
 def _read_bronze_json(table: str) -> list:
     if _SPARK and not os.getenv("FORCE_JSON_LANDING"):
         if not spark.catalog.tableExists(table):
-            print(f"[01a] bronze table missing: {table} -> treating as empty")
-            return []
+            raise RuntimeError(f"Enabled Bronze input missing: {table}; Gold snapshot not published")
         # The production extractor writes registered Delta tables, not local
         # JSON files. Decode each nested record for the existing pure transforms.
         return [json.loads(record) for record in spark.table(table).toJSON().toLocalIterator()]
     path = os.path.join(LANDING_PATH, f"{table}.json")
     if not os.path.exists(path):
-        print(f"[01a] bronze missing: {path} -> treating as empty")
-        return []
+        raise RuntimeError(f"Enabled Bronze input missing: {table}; Gold snapshot not published")
     with open(path, encoding="utf-8") as fh:
         return json.load(fh)
 
@@ -150,18 +148,26 @@ def _write_gold(rows: list[dict], table: str) -> int:
     return len(rows)
 
 
-def run() -> dict:
-    inv = transform_inventory(_read_bronze_json("bronze_scanner_result"))
-    act = transform_activities(_read_bronze_json("bronze_activity_events"))
-    ref = transform_refreshables(_read_bronze_json("bronze_refreshables"))
-    counts = {
-        "gold_inventory": _write_gold(inv, "gold_inventory"),
-        "gold_activities": _write_gold(act, "gold_activities"),
-        "gold_refreshables": _write_gold(ref, "gold_refreshables"),
-    }
+def run(config: dict | None = None) -> dict:
+    features = (config or {}).get("features") or {}
+    feeds = (
+        ("collectInventory", "bronze_scanner_result", "gold_inventory", transform_inventory),
+        ("collectActivityEvents", "bronze_activity_events", "gold_activities", transform_activities),
+        ("collectRefreshables", "bronze_refreshables", "gold_refreshables", transform_refreshables),
+    )
+    # Validate/read all enabled inputs before publishing any new Gold snapshot.
+    # A missing input is a failure; a present empty input is authoritative.
+    snapshots = {gold: transform(_read_bronze_json(bronze))
+                 for flag, bronze, gold, transform in feeds if features.get(flag, True)}
+    counts = {gold: _write_gold(rows, gold) for gold, rows in snapshots.items()}
     print(f"[01a_tenant_silver_gold] done: {counts}")
     return counts
 
 
 if __name__ == "__main__":
-    run()
+    cfg = {}
+    config_path = os.getenv("CONFIG_PATH")
+    if config_path:
+        with open(config_path, encoding="utf-8") as fh:
+            cfg = json.load(fh)
+    run(cfg)

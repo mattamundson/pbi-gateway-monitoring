@@ -144,7 +144,7 @@ assert sum(bronze_counts.values()) > 0, (
 # (d) SILVER/GOLD — 01a_tenant_silver_gold  |  Label: [NET-NEW]
 # =============================================================================
 tsg = run_notebook("01a_tenant_silver_gold")
-gold_counts = tsg.run()
+gold_counts = tsg.run(CONFIG)
 print("[silver/gold] gold counts:", gold_counts)
 '''),
         md("""## (e) Capacity CU bridge — `04_capacity_bridge`

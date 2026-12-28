@@ -74,7 +74,7 @@ RETURN
 [Nodes Offline] :=
 CALCULATE (
     COUNTROWS ( gold_gateway_health ),
-    gold_gateway_health[heartbeat_age_minutes] > 10
+    gold_gateway_health[status_current] = "Offline" || gold_gateway_health[heartbeat_age_minutes] > 10
 )
 
 

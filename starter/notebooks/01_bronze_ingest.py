@@ -101,14 +101,17 @@ from pyspark.sql.types import (
     BooleanType,
     DateType,
     MapType,
+    ArrayType,
 )
 from delta.tables import DeltaTable
+from gateway_bronze_lib import read_table_strict
 import json
 import csv
 import io
 import base64
 import binascii
 import uuid
+import hashlib
 from datetime import datetime, timezone
 
 # Correlates every row this notebook run writes -- schema-drift records now, and
@@ -422,6 +425,43 @@ def add_partition_date(df, ts_col: str):
 # ── MAIN INGEST LOGIC ────────────────────────────────────────────────────────
 
 
+def _staged_files(pattern):
+    """File identity includes the source URI and a content digest, not row values.
+
+    A staged file is immutable once published. A changed file at the same URI
+    is a new version; operators must stage complete, non-overlapping snapshots
+    rather than append to old files. Content hashes require a full file read.
+    """
+    try:
+        rows = (spark.read.format("binaryFile").load(pattern)
+                .select("path", F.sha2("content", 256).alias("digest")).collect())
+    except Exception as exc:
+        if classify_read_failure(exc) == "missing":
+            return []
+        raise
+    return [(r.path, hashlib.sha256((r.path + "|" + r.digest).encode()).hexdigest()) for r in rows]
+
+
+def _with_file_provenance(frame, files):
+    # Spark and Hadoop render local file URIs with different slash counts.
+    # Normalize only the local URI prefix; ABFSS paths remain untouched.
+    def normalized(col):
+        return F.regexp_replace(col, r"^file:/+", "file:/")
+    metadata = spark.createDataFrame(files, "_landing_file string, _landing_file_id string")
+    metadata = metadata.withColumn("_file_join", normalized(F.col("_landing_file")))
+    return (frame.withColumn("_file_join", normalized(F.input_file_name()))
+            .join(F.broadcast(metadata), "_file_join", "left").drop("_file_join"))
+
+
+def _read_staged_json(pattern, multiline=True):
+    files = _staged_files(pattern)
+    if not files:
+        return None
+    return _with_file_provenance(
+        spark.read.option("multiLine", multiline).option("mode", "FAILFAST").json([p for p, _ in files]),
+        files)
+
+
 def ingest_gateway_logs_via_lib():
     """PRIMARY gateway-log path (U19): read the raw gateway CSVs directly with
     gateway_bronze_lib.read_gateway_csv -- native distributed Spark, column-NAME
@@ -443,30 +483,29 @@ def ingest_gateway_logs_via_lib():
     ]
     for log_type, contract, timestamp, table in sources:
         pattern = f"{LANDING_PATH}/{log_type}Report*.csv"
-        try:
-            files = spark.read.format("binaryFile").load(pattern).select("path").collect()
-        except Exception as exc:
-            if classify_read_failure(exc) == "missing":
-                continue
-            raise
+        files = _staged_files(pattern)
+        if not files:
+            continue
 
         # Spark binds CSV fields by position within a read. Files written by
         # different gateway versions can reorder columns or add a new one.
         # Group identical headers before reading the data under that schema.
         groups = {}
-        for file in files:
+        for path, file_id in files:
             header = tuple(spark.read.option("header", True).option("multiLine", True)
-                           .option("escape", '"').csv(file.path).columns)
+                           .option("escape", '"').csv(path).columns)
             if header:
-                groups.setdefault(header, []).append(file.path)
-        for header, paths in groups.items():
+                groups.setdefault(header, []).append((path, file_id))
+        for header, group in groups.items():
+            paths = [p for p, _ in group]
             normalized = {contract[c][0] if c in contract else c: None for c in header}
             # A header is a schema observation even when no query rows arrived.
             _emit_schema_warnings([normalized], contract, log_type)
             if log_type == "QueryExecution":
                 frame = cast_query_execution(read_gateway_csv(spark, paths, rename_map=QUERY_EXECUTION_RENAME))
             else:
-                frame = add_artifact_identity(read_gateway_csv(spark, paths))
+                frame = add_artifact_identity(read_gateway_csv(spark, paths)).withColumnRenamed("artifact_kind", "artifact_type")
+            frame = _with_file_provenance(frame, group)
             if frame.isEmpty():
                 continue
             if timestamp in frame.columns:
@@ -476,6 +515,32 @@ def ingest_gateway_logs_via_lib():
             handled_any = True
 
     return handled_any
+
+
+def _gateway_envelope_frame(records, contract):
+    """Use the documented types, even when a batch has only null/empty fields.
+
+    The raw CSV path publishes cast-error column names; preserve the richer
+    envelope diagnostics in a separate compatible sidecar.
+    """
+    fields = [StructField(name, StringType() if isinstance(dtype, TimestampType) else dtype, True)
+              for name, dtype in contract.values()]
+    detail = StructType([StructField("column", StringType()), StructField("raw_value", StringType()),
+                         StructField("target_type", StringType())])
+    fields.extend([
+        StructField("_extra_cols", MapType(StringType(), StringType())),
+        StructField("_cast_errors", ArrayType(StringType())),
+        StructField("_cast_error_details", ArrayType(detail)),
+        *[StructField(name, StringType()) for name in
+          ("_source_file", "_log_type", "_gateway_host", "_ingested_at", "_landing_file", "_landing_file_id")],
+    ])
+    normalized = []
+    for row in records:
+        details = row.get("_cast_errors") or []
+        normalized.append({**row, "_cast_errors": [e["column"] for e in details],
+                           "_cast_error_details": details,
+                           "_ingested_at": str(row["_ingested_at"]) if row.get("_ingested_at") is not None else None})
+    return spark.createDataFrame(normalized, StructType(fields))
 
 
 def ingest_gateway_logs():
@@ -489,23 +554,15 @@ def ingest_gateway_logs():
     if ingest_gateway_logs_via_lib():
         print(
             "[01_bronze_ingest] gateway logs ingested via gateway_bronze_lib "
-            "(schema-adaptive + column-name-sanitized). Skipping driver-side fallback."
+            "(schema-adaptive + column-name-sanitized)."
         )
-        return
 
-    print(f"[01_bronze_ingest] lib path found no raw CSVs; using JSON-staged fallback from: {LANDING_PATH}")
+    print(f"[01_bronze_ingest] checking JSON-staged gateway logs in: {LANDING_PATH}")
 
     # Read all staged gateway log JSON files
     # [Assumption] Fabric Lakehouse Files/ is accessible via ABFSS path
-    try:
-        # multiLine=True: collectors write pretty-printed ConvertTo-Json (a single
-        # multi-line root object), NOT JSONL. Spark's default (multiLine=false) reads
-        # line-by-line and would corrupt a pretty object into _corrupt_record.
-        landing_df = spark.read.option("multiLine", True).json(
-            f"{LANDING_PATH}/gateway_logs_*.json"
-        )
-    except Exception as e:
-        print(f"[WARN] No gateway log staging files found or read error: {e}")
+    landing_df = _read_staged_json(f"{LANDING_PATH}/gateway_logs_*.json")
+    if landing_df is None:
         return
 
     if landing_df.rdd.isEmpty():
@@ -548,11 +605,17 @@ def ingest_gateway_logs():
                 host,
                 collected,
             )
+            for record in parsed:
+                record["_landing_file"] = row["_landing_file"]
+                record["_landing_file_id"] = row["_landing_file_id"]
             qe_records.extend(parsed)
         elif log_type == "QueryStart":
             parsed = parse_csv_schema_adaptive(
                 raw_csv, QUERY_START_KNOWN_COLS, source_file, log_type, host, collected
             )
+            for record in parsed:
+                record["_landing_file"] = row["_landing_file"]
+                record["_landing_file_id"] = row["_landing_file_id"]
             qs_records.extend(parsed)
         elif log_type == "SystemCounter":
             parsed = parse_csv_schema_adaptive(
@@ -563,6 +626,9 @@ def ingest_gateway_logs():
                 host,
                 collected,
             )
+            for record in parsed:
+                record["_landing_file"] = row["_landing_file"]
+                record["_landing_file_id"] = row["_landing_file_id"]
             sc_records.extend(parsed)
         elif log_type == "QueryAggregation":
             agg_records.extend(
@@ -575,7 +641,7 @@ def ingest_gateway_logs():
 
     # ── Write QueryExecution Bronze Delta ──────────────────────────────────
     if qe_records:
-        qe_df = spark.createDataFrame(qe_records)
+        qe_df = _gateway_envelope_frame(qe_records, QUERY_EXECUTION_KNOWN_COLS)
         # Cast timestamp columns explicitly (Spark accepts ISO8601 strings)
         for ts_col in ["QueryExecutionEndTimeUTC", "DataProcessingEndTimeUTC"]:
             if ts_col in qe_df.columns:
@@ -589,7 +655,7 @@ def ingest_gateway_logs():
 
     # ── Write QueryStart Bronze Delta ──────────────────────────────────────
     if qs_records:
-        qs_df = spark.createDataFrame(qs_records)
+        qs_df = _gateway_envelope_frame(qs_records, QUERY_START_KNOWN_COLS)
         if "QueryStartTimeUTC" in qs_df.columns:
             qs_df = qs_df.withColumn(
                 "QueryStartTimeUTC", F.to_timestamp(F.col("QueryStartTimeUTC"))
@@ -602,7 +668,7 @@ def ingest_gateway_logs():
 
     # ── Write SystemCounter Bronze Delta ───────────────────────────────────
     if sc_records:
-        sc_df = spark.createDataFrame(sc_records)
+        sc_df = _gateway_envelope_frame(sc_records, SYSTEM_COUNTER_KNOWN_COLS)
         if "CounterTimeUTC" in sc_df.columns:
             sc_df = sc_df.withColumn(
                 "CounterTimeUTC", F.to_timestamp(F.col("CounterTimeUTC"))
@@ -614,21 +680,36 @@ def ingest_gateway_logs():
 
 
 def _write_bronze_delta(df, table_name: str, partition_cols: list):
-    """
-    Write DataFrame to Bronze Delta table (append mode).
-    Uses merge-on-schema to handle new columns gracefully.
-    [Unverified] mergeSchema=true behavior in Fabric Delta requires Phase 5 validation.
+    """Append each immutable file version exactly once in Delta.
+
+    The file ID lives on the rows and is also the Delta transaction application
+    ID. The data and transaction marker commit together; a retry after an
+    interrupted multi-file batch cannot duplicate previously committed files.
+    Parquet is a single-writer local compatibility path, not an atomic checkpoint.
     """
     table_path = f"{BRONZE_PATH}/{table_name}"
-    (
-        df.write.format(_TABLE_FORMAT)
-        .mode("append")
-        .option("mergeSchema", "true")  # Allow new columns without error
-        .partitionBy(*partition_cols)
-        .save(table_path)
-    )
-    count = df.count()
-    print(f"[INFO] Wrote {count} rows to {table_name} (path: {table_path})")
+
+    def append(frame, file_id=None):
+        writer = (frame.write.format(_TABLE_FORMAT).mode("append")
+                  .option("mergeSchema", "true").partitionBy(*partition_cols))
+        if file_id is not None and _TABLE_FORMAT == "delta":
+            writer = writer.option("txnAppId", "gatewaymon:" + file_id).option("txnVersion", 0)
+        writer.save(table_path)
+
+    if "_landing_file_id" not in df.columns:
+        # Internal tables (e.g. schema observations) have their own reconciliation.
+        append(df)
+        return
+    if df.filter(F.col("_landing_file_id").isNull()).limit(1).count():
+        raise ValueError(f"{table_name}: source file provenance missing; refusing uncheckpointed append")
+    pending = [r[0] for r in df.select("_landing_file_id").distinct().collect()]
+    existing = read_table_strict(spark, table_path, table_name, _TABLE_FORMAT)
+    completed = set()
+    if existing is not None and "_landing_file_id" in existing.columns:
+        completed = {r[0] for r in existing.select("_landing_file_id").distinct().collect()}
+    for file_id in sorted(set(pending) - completed):
+        append(df.filter(F.col("_landing_file_id") == file_id), file_id)
+    print(f"[INFO] {table_name}: {len(set(pending) - completed)} new file versions; {len(set(pending) & completed)} already ingested")
 
 
 _INTERNAL_COLS = {
@@ -753,23 +834,21 @@ def _emit_schema_warnings(records: list, known_cols: dict, log_type: str):
 
 def ingest_network_metrics():
     """Ingest network metrics JSON from Collect-NetworkMetrics.ps1."""
-    try:
-        df = spark.read.option("multiLine", True).json(
-            f"{LANDING_PATH}/network_metrics_*.json"
-        )
-    except Exception as e:
-        print(f"[WARN] No network metrics files: {e}")
+    df = _read_staged_json(f"{LANDING_PATH}/network_metrics_*.json", multiline=True)
+    if df is None:
         return
 
     # Explode NicMetrics array into rows
     df_exploded = (
         df.select(
+            "_landing_file", "_landing_file_id",
             F.col("CollectedAtUtc").cast(TimestampType()).alias("CollectedAtUTC"),
             F.col("GatewayHostName"),
             F.explode_outer(F.col("NicMetrics")).alias("nic"),
             F.col("LatencyProbe"),
         )
         .select(
+            "_landing_file", "_landing_file_id",
             "CollectedAtUTC",
             "GatewayHostName",
             F.col("nic.NicName").alias("NicName"),
@@ -794,21 +873,19 @@ def ingest_network_metrics():
 
 def ingest_event_log():
     """Ingest Windows Event Log JSON from Collect-EventLog.ps1."""
-    try:
-        df = spark.read.option("multiLine", True).json(
-            f"{LANDING_PATH}/event_log_*.json"
-        )
-    except Exception as e:
-        print(f"[WARN] No event log files: {e}")
+    df = _read_staged_json(f"{LANDING_PATH}/event_log_*.json", multiline=True)
+    if df is None:
         return
 
     df_exploded = (
         df.select(
+            "_landing_file", "_landing_file_id",
             F.col("CollectedAtUtc").cast(TimestampType()).alias("_ingested_at"),
             F.col("GatewayHostName"),
             F.explode_outer(F.col("Events")).alias("evt"),
         )
         .select(
+            "_landing_file", "_landing_file_id",
             "_ingested_at",
             "GatewayHostName",
             F.col("evt.TimeCreated").cast(TimestampType()).alias("TimeCreated"),
@@ -828,15 +905,12 @@ def ingest_event_log():
 
 def ingest_disk_spool():
     """Ingest disk spool JSON from Collect-DiskSpool.ps1."""
-    try:
-        df = spark.read.option("multiLine", True).json(
-            f"{LANDING_PATH}/disk_spool_*.json"
-        )
-    except Exception as e:
-        print(f"[WARN] No disk spool files: {e}")
+    df = _read_staged_json(f"{LANDING_PATH}/disk_spool_*.json", multiline=True)
+    if df is None:
         return
 
     df_clean = df.select(
+        "_landing_file", "_landing_file_id",
         F.col("CollectedAtUtc").cast(TimestampType()).alias("CollectedAtUTC"),
         F.col("GatewayHostName"),
         F.col("DiskInfo.DriveLetter").alias("SpoolDriveLetter"),
@@ -855,20 +929,18 @@ def ingest_disk_spool():
 
 def ingest_gateway_inventory():
     """Ingest gateway inventory JSON from Get-GatewayInventory.ps1."""
-    try:
-        df = spark.read.option("multiLine", True).json(
-            f"{LANDING_PATH}/gateway_inventory_*.json"
-        )
-    except Exception as e:
-        print(f"[WARN] No gateway inventory files: {e}")
+    df = _read_staged_json(f"{LANDING_PATH}/gateway_inventory_*.json", multiline=True)
+    if df is None:
         return
 
     df_inv = (
         df.select(
+            "_landing_file", "_landing_file_id",
             F.col("CollectedAtUtc").cast(TimestampType()).alias("CollectedAtUTC"),
             F.explode_outer(F.col("Inventory")).alias("node"),
         )
         .select(
+            "_landing_file", "_landing_file_id",
             "CollectedAtUTC",
             F.col("node.GatewayClusterId"),
             F.col("node.GatewayClusterName"),
@@ -897,12 +969,8 @@ def ingest_gateway_datasources():
     datasource Status values that credential-drift alerting keys on. The array is
     only present when the collector ran with -CheckDatasourceStatus (default on).
     """
-    try:
-        df = spark.read.option("multiLine", True).json(
-            f"{LANDING_PATH}/gateway_inventory_*.json"
-        )
-    except Exception as e:
-        print(f"[WARN] No gateway inventory files: {e}")
+    df = _read_staged_json(f"{LANDING_PATH}/gateway_inventory_*.json", multiline=True)
+    if df is None:
         return
 
     if "Datasources" not in df.columns:
@@ -914,10 +982,12 @@ def ingest_gateway_datasources():
 
     df_ds = (
         df.select(
+            "_landing_file", "_landing_file_id",
             F.col("CollectedAtUtc").cast(TimestampType()).alias("CollectedAtUTC"),
             F.explode_outer(F.col("Datasources")).alias("ds"),
         )
         .select(
+            "_landing_file", "_landing_file_id",
             "CollectedAtUTC",
             F.col("ds.GatewayClusterId"),
             F.col("ds.GatewayClusterName"),
@@ -945,20 +1015,18 @@ def ingest_refresh_history():
     silver triage falls back to gateway-log + event-log only and cannot reconcile
     against the refresh error the operator actually sees.
     """
-    try:
-        df = spark.read.option("multiLine", True).json(
-            f"{LANDING_PATH}/refresh_history_*.json"
-        )
-    except Exception as e:
-        print(f"[WARN] No refresh history files: {e}")
+    df = _read_staged_json(f"{LANDING_PATH}/refresh_history_*.json", multiline=True)
+    if df is None:
         return
 
     df_exploded = (
         df.select(
+            "_landing_file", "_landing_file_id",
             F.col("CollectedAtUtc").cast(TimestampType()).alias("_ingested_at"),
             F.explode_outer(F.col("RefreshRecords")).alias("r"),
         )
         .select(
+            "_landing_file", "_landing_file_id",
             "_ingested_at",
             # RequestId: the join key back to the gateway log RequestId.
             F.col("r.RequestId").alias("RequestId"),
@@ -989,12 +1057,8 @@ def ingest_mashup_processes():
     does NOT explode. Column casts mirror gateway_bronze_lib.read_mashup_processes
     (the tested reference exercised by run_local_smoke STEP 6).
     """
-    try:
-        df = spark.read.option("multiLine", False).json(
-            f"{LANDING_PATH}/MashupProcesses_*.json"
-        )
-    except Exception as e:
-        print(f"[WARN] No mashup process files: {e}")
+    df = _read_staged_json(f"{LANDING_PATH}/MashupProcesses_*.json", multiline=False)
+    if df is None:
         return
 
     for c, t in [

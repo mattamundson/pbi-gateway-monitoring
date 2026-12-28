@@ -10,8 +10,13 @@ table gold_gateway_health
 		summarizeBy: none
 
 	column 'heartbeat_age_minutes'
-		dataType: int64
+		dataType: double
 		sourceColumn: heartbeat_age_minutes
+		summarizeBy: none
+
+	column 'status_current'
+		dataType: string
+		sourceColumn: status_current
 		summarizeBy: none
 
 	column 'cpu_pct_avg'

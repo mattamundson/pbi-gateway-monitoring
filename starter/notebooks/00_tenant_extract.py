@@ -128,9 +128,13 @@ def extract_scanner(token: str, modified_since: dt.datetime | None = None) -> li
     if MOCK:
         return [_mock_scan_result()]
 
-    since = (modified_since or (dt.datetime.utcnow() - dt.timedelta(days=1))).strftime("%Y-%m-%dT%H:%M:%SZ")
-    mod = _get(f"{PBI_ADMIN}/workspaces/modified", token, params={"modifiedSince": since})
-    ws_ids = [w["id"] for w in mod]
+    # Bronze/Gold replace snapshots. The default MUST enumerate all workspaces;
+    # a changed-workspace subset is not an authoritative tenant inventory.
+    params = {}
+    if modified_since is not None:
+        params["modifiedSince"] = modified_since.strftime("%Y-%m-%dT%H:%M:%SZ")
+    mod = _get(f"{PBI_ADMIN}/workspaces/modified", token, params=params)
+    ws_ids = list(dict.fromkeys(w["id"] for w in mod))
     results: list[dict] = []
     for i in range(0, len(ws_ids), 100):  # <=100 workspaces per batch
         batch = ws_ids[i : i + 100]
@@ -150,10 +154,19 @@ def extract_scanner(token: str, modified_since: dt.datetime | None = None) -> li
         # poll status (500 req/hr budget; small sleeps)
         for _ in range(60):
             status = _get(f"{PBI_ADMIN}/workspaces/scanStatus/{scan_id}", token)
-            if status.get("status") == "Succeeded":
+            state = status.get("status")
+            if state == "Succeeded":
                 break
+            if state in {"Failed", "Cancelled", "Canceled"}:
+                raise RuntimeError(f"Workspace scan {scan_id} ended in {state}; snapshot not published")
             time.sleep(2)
-        results.append(_get(f"{PBI_ADMIN}/workspaces/scanResult/{scan_id}", token))
+        else:
+            raise RuntimeError(f"Workspace scan {scan_id} timed out; snapshot not published")
+        result = _get(f"{PBI_ADMIN}/workspaces/scanResult/{scan_id}", token)
+        returned = {w["id"] for w in result["workspaces"]}
+        if returned != set(batch):
+            raise RuntimeError(f"Workspace scan {scan_id} did not return the requested workspace set")
+        results.append(result)
     return results
 
 
@@ -174,12 +187,17 @@ def extract_activity_events(token: str, since_days: int = 7) -> list[dict]:
         end = f"'{day}T23:59:59.999Z'"
         url = f"{PBI_ADMIN}/activityevents"
         resp = _get(url, token, params={"startDateTime": start, "endDateTime": end})
-        events.extend(resp.get("activityEventEntities", []))
-        cont = resp.get("continuationUri")
-        while cont:
-            resp = _get(cont, token)
-            events.extend(resp.get("activityEventEntities", []))
-            cont = resp.get("continuationUri")
+        events.extend(resp["activityEventEntities"])
+        seen_tokens = set()
+        while resp.get("continuationToken") and not resp.get("lastResultSet", False):
+            continuation = resp["continuationToken"]
+            if continuation in seen_tokens:
+                raise RuntimeError("Activity Events repeated its continuation token")
+            seen_tokens.add(continuation)
+            resp = _get(url, token, params={"continuationToken": continuation})
+            events.extend(resp["activityEventEntities"])
+        if resp.get("lastResultSet") is False:
+            raise RuntimeError("Activity Events ended before the last result set")
     return events
 
 
@@ -189,8 +207,22 @@ def extract_activity_events(token: str, since_days: int = 7) -> list[dict]:
 def extract_refreshables(token: str, top: int = 1000) -> list[dict]:
     if MOCK:
         return _mock_refreshables()
-    resp = _get(f"{PBI_ADMIN}/capacities/refreshables", token, params={"$top": top, "$expand": "capacity,group"})
-    return resp.get("value", [])
+    if not 1 <= top <= 1000:
+        raise ValueError("refreshables page size must be between 1 and 1000")
+    records = []
+    seen = set()
+    while True:
+        resp = _get(f"{PBI_ADMIN}/capacities/refreshables", token,
+                    params={"$top": top, "$skip": len(records), "$expand": "capacity,group"})
+        page = resp["value"]
+        for record in page:
+            key = record["id"]
+            if key in seen:
+                raise RuntimeError("Refreshables returned a duplicate ID across pages; snapshot not published")
+            seen.add(key)
+        records.extend(page)
+        if len(page) < top:
+            return records
 
 
 # -----------------------------------------------------------------------------

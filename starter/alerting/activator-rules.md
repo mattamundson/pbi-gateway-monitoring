@@ -59,14 +59,14 @@ rules against Delta tables.
 No existing tool -- FPM, the PBIT template, or any third party -- provides proactive gateway-offline alerting without a Logic App or custom Power Automate flow. This is pain point #1's most-requested feature, implemented on native Fabric Activator with no Logic App.
 
 ```
-WHEN heartbeat_age_minutes > 10
+WHEN status_current = 'Offline' OR heartbeat_age_minutes > 10
 
 Transition: fires on state change to offline (Activator 'Becomes true', NOT 'Is true' -- 'Is true' re-fires every evaluation cycle and causes an alert storm during an extended outage)
 ```
 
 **Action:** `notify` -> Teams, email
 
-> Gateway {GatewayObjectId} ({GatewayNodeName}, cluster {GatewayClusterName}) offline: no heartbeat for {heartbeat_age_minutes}m. Last seen {last_heartbeat_utc}.
+> Gateway {GatewayObjectId} ({GatewayNodeName}, cluster {GatewayClusterName}) offline or stale: latest reported status {status_current}; minutes since last Live observation {heartbeat_age_minutes}. Last Live observation {last_heartbeat_utc}.
 
 **Remediation.** Check the gateway host is powered on and the PBIEgwService Windows service is running. If the host is up but the service is down, see the runbook's gateway-offline decision tree. Datasets bound to this node will fail scheduled refresh until it returns.
 

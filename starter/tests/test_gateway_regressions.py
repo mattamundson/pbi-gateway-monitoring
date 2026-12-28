@@ -150,6 +150,132 @@ class GatewayRegressionTests(unittest.TestCase):
         self.assertEqual({(r.QueryTrackingId, r.EventId) for r in result.collect()},
                          {("track-a", 202), ("track-b", 202)})
 
+    def test_triage_clears_snapshot_when_all_queries_recover(self):
+        silver = load_notebook("02_silver_correlate.py", "regression_triage_empty")
+        self.seed_failed_queries()
+        silver.build_silver_triage()
+        self.assertEqual(self.read_table("silver_triage").count(), 2)
+        from pyspark.sql import functions as F
+        recovered = self.read_table("silver_query_execution").withColumn("Success", F.lit(True)).localCheckpoint(eager=True)
+        recovered.write.format(FORMAT).mode("overwrite").save(str(self.root / "Tables/silver_query_execution"))
+        silver.build_silver_triage()
+        self.assertEqual(self.read_table("silver_triage").count(), 0)
+        self.assertIn("EventId", self.read_table("silver_triage").columns)
+
+    def test_gateway_health_excludes_future_and_keeps_never_live(self):
+        gold = load_notebook("03_gold_aggregate.py", "regression_health")
+        at = datetime(2026, 7, 2, 10)
+        self.write_table("bronze_gateway_inventory", [
+            ("gw", "old", "host", "Live", "1", at),
+            ("gw", "new", "host", "Offline", "2", at + timedelta(minutes=4)),
+            ("gw", "future", "host", "Live", "3", at + timedelta(minutes=20)),
+            ("never", "new", "never", "Offline", "1", at + timedelta(minutes=1)),
+        ], "GatewayObjectId string, GatewayClusterName string, GatewayNodeName string, Status string, Version string, CollectedAtUTC timestamp")
+        gold.build_gold_gateway_health(as_of=at + timedelta(minutes=5))
+        rows = {r.GatewayObjectId:r for r in self.read_table("gold_gateway_health").collect()}
+        self.assertEqual(set(rows), {"gw", "never"})
+        self.assertEqual((rows["gw"].status_current, rows["gw"].Version, rows["gw"].GatewayClusterName), ("Offline","2","new"))
+        self.assertEqual(rows["gw"].heartbeat_age_minutes, 5.0)
+        self.assertIsNone(rows["never"].last_heartbeat_utc)
+        self.assertIsNone(rows["never"].heartbeat_age_minutes)
+
+    def test_raw_csv_replay_does_not_duplicate_file(self):
+        bronze = load_notebook("01_bronze_ingest.py", "regression_bronze_replay")
+        landing = self.root / "landing"
+        landing.mkdir()
+        bronze.LANDING_PATH = str(landing)
+        bronze.BRONZE_PATH = str(self.root / "Tables")
+        header = "RequestId,QueryTrackingId,GatewayObjectId,QueryExecutionEndTimeUTC,QueryExecutionDuration,Success\n"
+        (landing / "QueryExecutionReport-one.csv").write_text(header + "r1,t1,gw,2026-07-02T10:00:00,10,true\n" * 2)
+        bronze.ingest_gateway_logs_via_lib()
+        bronze.ingest_gateway_logs_via_lib()
+        # Replaying a file is not a reason to erase identical rows INSIDE it.
+        self.assertEqual(self.read_table("bronze_query_execution").count(), 2)
+        (landing / "QueryExecutionReport-two.csv").write_text(header + "r2,t2,gw,2026-07-02T10:01:00,20,true\n")
+        bronze.ingest_gateway_logs_via_lib()
+        self.assertEqual(self.read_table("bronze_query_execution").count(), 3)
+
+    def test_json_collector_replay_does_not_duplicate_samples(self):
+        import json
+        bronze = load_notebook("01_bronze_ingest.py", "regression_json_replay")
+        landing = self.root / "landing"
+        landing.mkdir()
+        bronze.LANDING_PATH = str(landing)
+        bronze.BRONZE_PATH = str(self.root / "Tables")
+        payload = {"CollectedAtUtc":"2026-07-02T10:00:00Z", "GatewayHostName":"host",
+                   "NicMetrics":[{"NicName":"nic", "BytesTotalPerSec_avg":50, "CurrentBandwidthBps":1000, "UtilizationPct":5}],
+                   "LatencyProbe":{"LatencyMs_avg":10, "TargetHost":"synthetic"}}
+        (landing / "network_metrics_one.json").write_text(json.dumps(payload))
+        bronze.ingest_network_metrics()
+        bronze.ingest_network_metrics()
+        self.assertEqual(self.read_table("bronze_network_metrics").count(), 1)
+        rows = self.read_table("bronze_network_metrics").collect()
+        self.assertEqual(rows[0].GatewayHostName, "host")
+        self.assertTrue(rows[0]._landing_file_id)
+
+    def test_query_start_join_matches_tracking_id(self):
+        silver = load_notebook("02_silver_correlate.py", "regression_qs_grain")
+        at = self.seed_failed_queries()
+        self.read_table("silver_query_execution").drop("artifact_id").write.format(FORMAT).save(
+            str(self.root / "Tables/bronze_query_execution"))
+        self.write_table("bronze_query_start", [
+            ("req","track-a",at,"{}", "artifact-a","SemanticModel"),
+            ("req","track-b",at,"{}", "artifact-b","SemanticModel"),
+        ], "RequestId string, QueryTrackingId string, QueryStartTimeUTC timestamp, EvaluationContext string, artifact_id string, artifact_type string")
+        silver.build_silver_query_execution()
+        self.assertEqual({(r.QueryTrackingId,r.artifact_id) for r in self.read_table("silver_query_execution").collect()},
+                         {("track-a","artifact-a"),("track-b","artifact-b")})
+
+    def test_raw_query_start_uses_silver_artifact_contract(self):
+        import csv
+        bronze = load_notebook("01_bronze_ingest.py", "regression_qs_contract")
+        landing = self.root / "landing"
+        landing.mkdir()
+        bronze.LANDING_PATH = str(landing)
+        bronze.BRONZE_PATH = str(self.root / "Tables")
+        with (landing / "QueryStartReport-one.csv").open("w") as f:
+            writer = csv.writer(f)
+            writer.writerow(["RequestId", "QueryTrackingId", "GatewayObjectId", "QueryStartTimeUTC", "EvaluationContext"])
+            writer.writerow(["r","t","gw","2026-07-02T10:00:00",'{"artifactId":"a","artifactKind":"SemanticModel"}'])
+        bronze.ingest_gateway_logs_via_lib()
+        rows = self.read_table("bronze_query_start").collect()
+        self.assertEqual((rows[0].artifact_id, rows[0].asDict().get("artifact_type")), ("a","SemanticModel"))
+
+    def test_collector_envelope_preserves_host_and_nullable_schema(self):
+        import json
+        bronze = load_notebook("01_bronze_ingest.py", "regression_gateway_envelope")
+        landing = self.root / "landing"
+        landing.mkdir()
+        bronze.LANDING_PATH = str(landing)
+        bronze.BRONZE_PATH = str(self.root / "Tables")
+        payload = {"SourceFileName":"log.csv", "LogType":"QueryExecution", "GatewayHostName":"host-a",
+                   "CollectedAtUtc":"2026-07-02T10:02:00Z",
+                   "RawCsvContent":"RequestId,QueryTrackingId,GatewayObjectId,QueryExecutionEndTimeUTC,QueryExecutionDuration(ms),Success\nr,t,gw,2026-07-02T10:00:00,10,true\n"}
+        (landing / "gateway_logs_one.json").write_text(json.dumps([payload]))
+        bronze.ingest_gateway_logs()
+        bronze.ingest_gateway_logs()
+        rows = self.read_table("bronze_query_execution").collect()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]._gateway_host, rows[0].QueryExecutionDuration, rows[0].Success), ("host-a",10,True))
+        self.assertIsNone(rows[0].ErrorMessage)
+        self.assertEqual(rows[0]._cast_errors, [])
+
+    def test_gateway_health_uses_latest_eligible_spool_observation(self):
+        gold = load_notebook("03_gold_aggregate.py", "regression_spool_asof")
+        at = datetime(2026, 7, 2, 10)
+        self.write_table("bronze_gateway_inventory", [("gw","cluster","host","Live","1",at), ("future-only","cluster","future-host","Live","1",at)],
+                         "GatewayObjectId string, GatewayClusterName string, GatewayNodeName string, Status string, Version string, CollectedAtUTC timestamp")
+        self.write_table("bronze_disk_spool", [
+            ("host", 8.0, 1000, "WARN", False, at + timedelta(minutes=4)),
+            ("host", 50.0, 200, "OK", False, at),
+            ("host", 70.0, 100, "OK", False, at + timedelta(minutes=10)),
+            ("future-host", 77.0, 100, "OK", False, at + timedelta(minutes=10)),
+        ], "GatewayHostName string, FreeSpacePct double, SpoolDirSizeBytes long, AlertLevel string, StreamBeforeRequestCompletes_Warning boolean, CollectedAtUTC timestamp")
+        gold.build_gold_gateway_health(as_of=at + timedelta(minutes=5))
+        rows = {r.GatewayObjectId:r for r in self.read_table("gold_gateway_health").collect()}
+        self.assertEqual(rows["gw"].spool_free_pct, 8.0)
+        self.assertIsNone(rows["future-only"].spool_free_pct)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

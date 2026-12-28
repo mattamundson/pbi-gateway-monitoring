@@ -38,6 +38,9 @@ jobs:
       - name: Run Tier 1 tenant-extract test (mock, no Spark, no network)
         run: python starter/tests/test_tenant_extract.py
 
+      - name: Verify tenant API pagination and complete-snapshot contracts (mocked HTTP)
+        run: python starter/tests/test_tenant_api_contracts.py
+
       - name: Run Tier 1 tenant preflight test (tenant_doctor)
         run: python starter/tests/test_tenant_doctor.py
 
@@ -64,6 +67,9 @@ jobs:
       # A validator that only ever passes is indistinguishable from a no-op.
       # This injects one deliberately broken rule per defect class and asserts
       # the validator rejects it and says why.
+      - name: Verify gateway offline and stale-heartbeat alert semantics
+        run: python starter/tests/test_health_alert_contract.py
+
       - name: Self-test the alert-rule validator (T14)
         run: python starter/tests/test_alert_rule_validator.py
 

@@ -5,7 +5,7 @@ Closes the verification gap without a live gateway or Fabric. Tiers 1–3 exerci
 truth) against synthetic logs that embed the exact edge cases that break the official
 Microsoft PBIT template. **Tier 2.5** (`test_medallion_spark.py`) additionally runs
 the notebooks' OWN `build_silver_*` / `build_gold_*` transforms — the code Tiers 1–3
-never touch — so a bug in `02`/`03` can no longer ship green.
+never touch — to catch covered regressions in `02`/`03`.
 
 ## Files
 
@@ -24,11 +24,11 @@ fixture) feeds `validate_pipeline_sim.py`.
 - `test_medallion_spark.py` — **Tier 2.5 (PySpark integration).** Imports and runs
   the REAL `build_silver_*` / `build_gold_*` functions from `02_silver_correlate.py`
   and `03_gold_aggregate.py` against deterministic, inline bronze fixtures in a temp
-  Lakehouse (parquet, no tenant). This is the ONLY test that executes the notebooks'
+  Lakehouse (parquet, no tenant). This test executes the notebooks'
   own transform logic — Tiers 1–3 exercise `gateway_bronze_lib` and re-implement the
   rest. Proves: the `(RequestId, QueryTrackingId)` dedup, the triage confidence
   vocabulary (`EXACT_REQUESTID` / `TIME_WINDOW` / `GATEWAY_ONLY`), the **U15
-  fan-out dedup** (network + triage output rows ≤ input — previously "runs only in a
+  fan-out dedup** (network + triage output must preserve input grain — previously "runs only in a
   full Spark session"), the identity `EVALUATION_CONTEXT` vs `UNATTRIBUTED` split, the
   multi-node cluster-load CV, `gold_gateway_health` assembly, and the SCD dim.
 - `simulate_tenant.py` — **[NET-NEW] [Simulated]** Correlated multi-source simulator.
@@ -41,6 +41,39 @@ fixture) feeds `validate_pipeline_sim.py`.
 - `validate_pipeline_sim.py` — **[NET-NEW] [Simulated]** Spark validation.
   Runs the REAL library code end-to-end and ASSERTs outcomes for all 5 pain points.
   Prints a per-pain PASS/FAIL summary and exits 0/1.
+
+
+### Required regression suites
+
+- `test_gateway_regressions.py`: real notebooks, Delta by default; Parquet is an
+  explicitly selected local compatibility lane. Tests replay retention, header-only
+  drift, source-file replay, query tracking grain, artifact mapping, recovery,
+  and as-of gateway health.
+- `test_tenant_delta_chain.py`: mock API payloads through actual registered Delta
+  Bronze and Gold tables, including empty snapshots.
+- `test_tenant_api_contracts.py`: offline fake-HTTP boundaries for full workspace
+  inventory, failed scans, pagination, and enabled/missing input semantics.
+- `test_health_alert_contract.py`: SQL-like offline/stale alert predicate on
+  independent fixtures (not an integration test of Fabric Activator).
+- `test_required_checks.py`: negative controls: missing runtime prerequisites
+  must fail the required test scripts.
+
+Run from the repository root using Python 3.12 and JDK 17:
+
+```bash
+python -m pip install -r requirements-dev.txt
+python starter/tests/generate_synthetic_logs.py
+python starter/tests/test_tenant_api_contracts.py
+python starter/tests/test_health_alert_contract.py
+python starter/tests/test_required_checks.py
+python starter/tests/test_gateway_regressions.py
+GATEWAYMON_REGRESSION_FORMAT=parquet python starter/tests/test_gateway_regressions.py
+python starter/tests/test_tenant_delta_chain.py
+```
+
+The Delta tests need Maven access on first run (or a populated Ivy cache).
+The GitHub Actions workflow is the canonical list of all local-equivalent tests.
+
 
 ## Run
 

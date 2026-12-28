@@ -43,6 +43,7 @@
         "spool_dir_size_bytes": "long",
         "spool_alert_level": "string",
         "spool_stream_mode_warn": "boolean",
+        "spool_observed_utc": "timestamp",
         "nic_bytes_per_sec_avg": "double",
         "latency_ms_avg": "double",
         "latency_ms_p95": "double",

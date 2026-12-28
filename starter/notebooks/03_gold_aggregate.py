@@ -103,17 +103,26 @@ def build_gold_gateway_health(as_of=None):
     # ── Heartbeat: last seen timestamp per node ─────────────────────────────
     heartbeat = None
     if inv_df is not None:
-        heartbeat = inv_df.filter(F.col("Status") == "Live").groupBy("GatewayObjectId").agg(
-            F.max("CollectedAtUTC").alias("last_heartbeat_utc"),
-            F.last("GatewayClusterName").alias("GatewayClusterName"),
-            F.last("GatewayNodeName").alias("GatewayNodeName"),
-            F.last("Status").alias("status_current"),
-            F.last("Version").alias("Version"),
-        ).withColumn(
-            "heartbeat_age_minutes",
-            (F.lit(now_utc.timestamp()).cast(DoubleType()) -
-             F.unix_timestamp(F.col("last_heartbeat_utc"))) / 60.0
+        eligible = inv_df.filter(
+            F.col("GatewayObjectId").isNotNull() & (F.col("CollectedAtUTC") <= end)
         )
+        # Latest inventory observation and last LIVE observation are separate
+        # concepts. Keep offline/never-live nodes; future observations cannot
+        # affect a historical as-of snapshot.
+        order = Window.partitionBy("GatewayObjectId").orderBy(
+            F.col("CollectedAtUTC").desc(), F.col("Status").asc_nulls_last(),
+            F.col("GatewayClusterName").asc_nulls_last(), F.col("GatewayNodeName").asc_nulls_last(),
+            F.col("Version").asc_nulls_last())
+        latest = (eligible.withColumn("_rank", F.row_number().over(order))
+                  .filter(F.col("_rank") == 1)
+                  .select("GatewayObjectId", "GatewayClusterName", "GatewayNodeName",
+                          F.col("Status").alias("status_current"), "Version", "CollectedAtUTC"))
+        live = eligible.groupBy("GatewayObjectId").agg(
+            F.max(F.when(F.col("Status") == "Live", F.col("CollectedAtUTC"))).alias("last_heartbeat_utc"))
+        heartbeat = latest.join(live, "GatewayObjectId").withColumn(
+            "heartbeat_age_minutes",
+            (F.lit(now_utc).cast("double") - F.col("last_heartbeat_utc").cast("double")) / 60.0
+        ).drop("CollectedAtUTC")
 
     # ── Query counts per node (last 5 min window) ─────────────────────────
     query_stats = None
@@ -131,7 +140,7 @@ def build_gold_gateway_health(as_of=None):
     # ── System counter stats (CPU/mem) ─────────────────────────────────────
     cpu_mem = None
     if sc_df is not None:
-        cpu_mem = sc_df.groupBy("GatewayObjectId").agg(
+        cpu_mem = sc_df.filter((F.col("CounterTimeUTC") > start) & (F.col("CounterTimeUTC") <= end)).groupBy("GatewayObjectId").agg(
             F.avg("GatewayCPUPercent").alias("cpu_pct_avg"),
             F.avg("GatewayMEMKb").alias("mem_kb_avg"),
             F.avg("SystemCPUPercent").alias("system_cpu_avg"),
@@ -141,12 +150,20 @@ def build_gold_gateway_health(as_of=None):
     # ── Disk/spool health ─────────────────────────────────────────────────
     spool_health = None
     if disk_df is not None:
-        spool_health = disk_df.groupBy("GatewayHostName").agg(
-            F.last("FreeSpacePct").alias("spool_free_pct"),
-            F.last("SpoolDirSizeBytes").alias("spool_dir_size_bytes"),
-            F.last("AlertLevel").alias("spool_alert_level"),
-            F.last("StreamBeforeRequestCompletes_Warning").alias("spool_stream_mode_warn"),
-        )
+        spool_rank = Window.partitionBy("_spool_host").orderBy(
+            F.col("CollectedAtUTC").desc(), F.col("FreeSpacePct").asc_nulls_last(),
+            F.col("SpoolDirSizeBytes").desc_nulls_last(), F.col("AlertLevel").asc_nulls_last(),
+            F.col("StreamBeforeRequestCompletes_Warning").desc_nulls_last())
+        spool_health = (disk_df.filter(F.col("CollectedAtUTC") <= end)
+            .withColumn("_spool_host", F.lower(F.trim("GatewayHostName")))
+            .filter(F.col("_spool_host").isNotNull() & (F.col("_spool_host") != ""))
+            .withColumn("_rank", F.row_number().over(spool_rank)).filter(F.col("_rank") == 1)
+            .select("_spool_host", F.col("FreeSpacePct").alias("spool_free_pct"),
+                    F.col("SpoolDirSizeBytes").alias("spool_dir_size_bytes"),
+                    F.col("AlertLevel").alias("spool_alert_level"),
+                    F.col("StreamBeforeRequestCompletes_Warning").alias("spool_stream_mode_warn"),
+                    F.col("CollectedAtUTC").alias("spool_observed_utc")))
+
 
     # ── Network stats ─────────────────────────────────────────────────────
     net_stats = None
@@ -179,15 +196,26 @@ def build_gold_gateway_health(as_of=None):
     if spool_health is not None:
         health = health.join(
             spool_health,
-            health["GatewayNodeName"] == spool_health["GatewayHostName"],
+            F.lower(F.trim(health["GatewayNodeName"])) == spool_health["_spool_host"],
             how="left"
-        ).drop("GatewayHostName")
+        ).drop("_spool_host")
 
     if net_stats is not None:
         health = health.join(net_stats, on="GatewayObjectId", how="left")
 
+    optional = {
+        "query_count_5min": "long", "error_count_5min": "long", "duration_avg_ms": "double",
+        "duration_p95_ms": "double", "error_rate_pct": "double", "cpu_pct_avg": "double",
+        "mem_kb_avg": "double", "system_cpu_avg": "double", "last_counter_utc": "timestamp",
+        "spool_free_pct": "double", "spool_dir_size_bytes": "long", "spool_alert_level": "string",
+        "spool_stream_mode_warn": "boolean", "spool_observed_utc": "timestamp", "nic_bytes_per_sec_avg": "double",
+        "latency_ms_avg": "double", "latency_ms_p95": "double", "network_utilization_pct_avg": "double",
+    }
+    for name, dtype in optional.items():
+        if name not in health.columns:
+            health = health.withColumn(name, F.lit(None).cast(dtype))
     health = health.withColumn("_computed_at_utc", F.current_timestamp()) \
-                   .withColumn("_partition_date", F.to_date(F.col("last_heartbeat_utc")))
+                   .withColumn("_partition_date", F.to_date(end))
 
     write_gold(health, "gold_gateway_health", partition_cols=["_partition_date"])
 

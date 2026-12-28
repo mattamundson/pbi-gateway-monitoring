@@ -11,7 +11,7 @@
       "pain": "#1 real-time offline alerting",
       "source_object": "GatewayHeartbeat (gold_gateway_health.heartbeat_age_minutes)",
       "source_table": "gold_gateway_health",
-      "condition": "heartbeat_age_minutes > 10",
+      "condition": "status_current = 'Offline' OR heartbeat_age_minutes > 10",
       "grouping": "per GatewayObjectId",
       "transition": "fires on state change to offline (Activator 'Becomes true', NOT 'Is true' -- 'Is true' re-fires every evaluation cycle and causes an alert storm during an extended outage)",
       "background": "No existing tool -- FPM, the PBIT template, or any third party -- provides proactive gateway-offline alerting without a Logic App or custom Power Automate flow. This is pain point #1's most-requested feature, implemented on native Fabric Activator with no Logic App.",
@@ -20,7 +20,7 @@
       "action": {
         "type": "notify",
         "channels": ["Teams", "email"],
-        "message": "Gateway {GatewayObjectId} ({GatewayNodeName}, cluster {GatewayClusterName}) offline: no heartbeat for {heartbeat_age_minutes}m. Last seen {last_heartbeat_utc}."
+        "message": "Gateway {GatewayObjectId} ({GatewayNodeName}, cluster {GatewayClusterName}) offline or stale: latest reported status {status_current}; minutes since last Live observation {heartbeat_age_minutes}. Last Live observation {last_heartbeat_utc}."
       },
       "autonomous": true,
       "_fixed": "Threshold was 3 minutes against a 5-minute collector interval -- it would fire on every normal collection gap. Reconciled to 10 to match config.sample.json and activator-rules.md (roadmap T4). Message referenced {blast_radius}, which is not a column anywhere and would have rendered literally in every alert; replaced with real columns."

@@ -1,6 +1,6 @@
 # Microsoft Fabric gateway monitoring
 
-This project collects Power BI gateway telemetry, correlates query failures in PySpark, and builds Delta tables for reporting. The quickest way to review the code is the tenant inventory demo. It runs locally with Python 3.12 and synthetic data. A Fabric subscription and credentials are unnecessary.
+I built this project to investigate failed Power BI refreshes. It brings gateway query logs, refresh history, and Windows events together in PySpark so an operator can see which records share a request ID and which only occurred close together. The pipeline writes Delta tables for reporting. The quickest way to review the code is the tenant inventory demo. It runs locally with Python 3.12 and synthetic data. A Fabric subscription and credentials are unnecessary.
 
 ## Five-minute review
 
@@ -26,6 +26,29 @@ For the gateway-log pipeline, follow the [silver correlation code](starter/noteb
 **What the engineering test checks.** The [Spark fixture](starter/tests/test_medallion_spark.py) follows a gateway version change through two writes and a replay, checks the error-rate alert at and above 25%, and ingests two CSVs with different column orders. Run it with Python, the packages in `requirements-dev.txt`, and JDK 17. The test uses temporary Parquet tables. The [collector integration under review](https://github.com/mattamundson/pbi-gateway-monitoring/pull/12) adds Windows collector checks and a missing-host example. The report reads one current row per gateway from `gold_dim_gateway_current`. Full version history stays in `gold_dim_gateway`. The error-rate rule reads completed five-minute UTC intervals keyed by gateway and window start. Gold recomputes the intervals from retained Silver data to include delayed arrivals. Delta updates changed intervals on replay. Mashup memory alerts use the latest observed process snapshot per host within 15 minutes (configurable with `GATEWAYMON_MASHUP_MAX_AGE_MINUTES`).
 
 
+## Architecture and engineering review
+
+```mermaid
+flowchart LR
+  A[Windows gateway logs and collector JSON] --> B[Staged files]
+  B --> C[Bronze Delta: file identity and schema observations]
+  C --> D[Silver: query grain and correlation]
+  D --> E[Gold: health, windows, history]
+  F[Power BI admin APIs] --> G[Registered Bronze snapshots]
+  G --> H[Gold tenant inventory and refreshables]
+  E --> I[Power BI report / alert contracts]
+  H --> I
+```
+
+The local harness uses synthetic logs, mocked API responses, and temporary storage.
+It exercises real PySpark and Delta operations, not the deployed Fabric report.
+The [engineering review and runbook](docs/ENGINEERING-REVIEW.md) records data
+contracts, failure handling, repro commands, verification boundaries, and open
+collector/deployment gates. The [test catalog](starter/tests/README.md) explains
+the verification tiers. Do not interpret simulated match rates as tenant metrics.
+
+
+
 > **New here / ready to test?** Start with the hand-holding pilot guide: [`docs/PILOT-GUIDE-START-HERE.md`](docs/PILOT-GUIDE-START-HERE.md) — a plain-English, step-by-step walkthrough to validate the flagship capability in ~30 minutes. Or see the condensed path: [`QUICKSTART.md`](QUICKSTART.md).
 >
 > **Running the live pilot?** Use the one-sitting **[`docs/RUNBOOK-F2-pilot.md`](docs/RUNBOOK-F2-pilot.md)** — rent an F2 capacity once and produce BOTH live results (Track A flagship match rate + Track B tenant extract), then pause. The two orchestrator notebooks drive it end to end: [`starter/deploy/Deploy_MatchRate.ipynb`](starter/deploy/Deploy_MatchRate.ipynb) (Track A) and [`starter/deploy/Deploy_TenantExtract.ipynb`](starter/deploy/Deploy_TenantExtract.ipynb) (Track B: `tenant_doctor` → extract → gold → capacity bridge).
@@ -38,7 +61,7 @@ For the gateway-log pipeline, follow the [silver correlation code](starter/noteb
 |---|---|
 | An evidence-based, fork-ready accelerator with a full research pipeline | A certified, one-click product ready for production |
 | A starter kit with collectors, a medallion pipeline, KQL analytics, and a report skeleton | A tool with end-to-end tenant-proven correctness (that needs you) |
-| The only open-source kit that attempts query-identity attribution via `RequestId == XmlaRequestId` | A replacement for Microsoft FPM — it is complementary or standalone (your choice) |
+| A starter kit investigating query-identity attribution via `RequestId == XmlaRequestId` | A replacement for Microsoft FPM — it is complementary or standalone (your choice) |
 | Honest about every gap: labeled `[Unverified]`, `[STUB]`, `[NET-NEW]`, `[ADAPTED]` | A product that claims to fix everything out of the box |
 | Designed by a two-pass pain-point research pipeline with primary sources | Based on guesswork or copied features from existing tools |
 
@@ -58,22 +81,22 @@ For the gateway-log pipeline, follow the [silver correlation code](starter/noteb
 
 ---
 
-## The two things no existing tool does
+## Engineering techniques under investigation
 
-These are the reason this repo exists. See the 10-tool survey in [`research/phase1_2_tools.md`](research/phase1_2_tools.md).
+These techniques motivate the project. See the historical tool survey in [`research/phase1_2_tools.md`](research/phase1_2_tools.md).
 
 ### 1. Query-identity attribution — `starter/kql/01_identity_join.kql`
 
-The gateway `RequestId` is byte-identical to `XmlaRequestId`/`OperationId` in Fabric Workspace Monitoring. A single KQL join returns `ExecutingUser`, `DatasetId`, `ItemName`, and DAX text — the fields the gateway CSV permanently lacks. **This is the flagship differentiator.**
+The project investigates a candidate equality join between gateway `RequestId` and Fabric Workspace Monitoring `XmlaRequestId`/`OperationId` to enrich matched records with identity and model context. The simulation exercises the join; live match coverage and workload-specific gaps still require validation.
 
 - Documented in [`docs/TECHNIQUE-query-identity-attribution.md`](docs/TECHNIQUE-query-identity-attribution.md)
 - Desk-verified 2026-07-01 against [Microsoft's semantic model operations reference](https://learn.microsoft.com/en-us/fabric/enterprise/powerbi/semantic-model-operations) — the join key is stated verbatim in MS docs, not inferred from community posts
 - **Status: join key `[Desk-Verified]`; live-tenant proof `[Built-Unverified]`** — the join key is confirmed in primary docs, but a first live-tenant attempt hit a trial-capacity Spark throttle before match rate could be measured (see [`LIVE-TENANT-FINDINGS.md`](LIVE-TENANT-FINDINGS.md)). Match rate remains the open question the community pilot resolves
 - Residual scope: Dataflow Gen1 and Paginated Reports are confirmed-blocked by platform. DirectQuery-through-gateway is an open question (Chris Webb's analysis suggests it may work; Phase 5 tests this explicitly)
 
-### 2. Per-query network cost — `starter/collectors/Collect-NetworkMetrics.ps1`
+### 2. Estimated network telemetry correlation — `starter/collectors/Collect-NetworkMetrics.ps1`
 
-No gateway diagnostics tool surfaces network bandwidth or latency. This collector captures host-level NIC throughput + latency, time-window correlated to query activity.
+The gateway query-log inputs used here do not contain NIC throughput or relay latency. The collector samples host-level NIC throughput and latency for time-window correlation to query activity.
 
 - **Honest bound:** this is host-level NIC signal, not per-query byte attribution. True per-query network cost requires Windows ETW (`Microsoft-Windows-TCPIP`/`Kernel-Network` providers) — a researched `[Feasible-with-effort]` v2 roadmap item documented in [`research/frontier_instrumentation.md`](research/frontier_instrumentation.md)
 - **Status: `[Built-Unverified]` — locally tested; needs tenant validation**

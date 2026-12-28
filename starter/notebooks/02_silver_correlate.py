@@ -96,7 +96,9 @@ def write_silver(df, table_name: str, partition_cols=None):
     writer = (
         df.write.format(_TABLE_FORMAT).mode("overwrite").option("overwriteSchema", "true")
     )
-    if partition_cols:
+    # An empty partitioned Parquet write emits no data files, so a later
+    # reader cannot infer its schema. Delta retains schema in its log.
+    if partition_cols and not (_TABLE_FORMAT == "parquet" and df.isEmpty()):
         writer = writer.partitionBy(*partition_cols)
     writer.save(path)
     print(f"[INFO] Wrote {df.count()} rows to {table_name}")
@@ -127,20 +129,24 @@ def build_silver_query_execution():
     )
 
     if qs_df is not None:
-        # Join QS onto QE on RequestId (left join — QE is authoritative)
+        # RequestId is not unique at query-execution grain. Match the complete
+        # key and retain the most recent QueryStart snapshot.
+        if "artifact_type" not in qs_df.columns and "artifact_kind" in qs_df.columns:
+            qs_df = qs_df.withColumnRenamed("artifact_kind", "artifact_type")
         qs_select = qs_df.select(
-            "RequestId",
-            F.col("QueryStartTimeUTC").alias("QueryStartTimeUTC"),
-            F.col("EvaluationContext").alias("EvaluationContext"),
-            F.col("artifact_id").alias("artifact_id"),
-            F.col("artifact_type").alias("artifact_type"),
-        ).dropDuplicates(["RequestId"])
-
-        silver_qe = qe_dedup.join(qs_select, on="RequestId", how="left")
+            "RequestId", "QueryTrackingId", "QueryStartTimeUTC", "EvaluationContext",
+            "artifact_id", "artifact_type",
+        )
+        qs_rank = Window.partitionBy("RequestId", "QueryTrackingId").orderBy(
+            F.col("QueryStartTimeUTC").desc_nulls_last(),
+            F.col("artifact_id").asc_nulls_last(), F.col("artifact_type").asc_nulls_last(),
+            F.col("EvaluationContext").asc_nulls_last())
+        qs_select = qs_select.withColumn("_rank", F.row_number().over(qs_rank)).filter(F.col("_rank") == 1).drop("_rank")
+        silver_qe = qe_dedup.join(qs_select, on=["RequestId", "QueryTrackingId"], how="left")
     else:
         silver_qe = qe_dedup.withColumn(
             "QueryStartTimeUTC", F.lit(None).cast(TimestampType())
-        )
+        ).withColumn("EvaluationContext", F.lit(None).cast(StringType()))
         silver_qe = silver_qe.withColumn("artifact_id", F.lit(None).cast(StringType()))
         silver_qe = silver_qe.withColumn(
             "artifact_type", F.lit(None).cast(StringType())
@@ -187,9 +193,8 @@ def build_silver_triage():
     # Only look at failed queries
     failed_qe = silver_qe.filter(F.col("Success") == False)
 
-    if failed_qe.rdd.isEmpty():
-        print("[INFO] No failed queries to triage")
-        return
+    # An empty authoritative input is a valid empty snapshot, not a reason
+    # to leave yesterday's failed queries in the output.
 
     triage_base = failed_qe.select(
         "RequestId",
@@ -326,6 +331,9 @@ def build_silver_triage():
         refresh_triage = triage_base.withColumn(
             "triage_confidence", F.lit("GATEWAY_ONLY")
         ).withColumn("failure_layer_refresh", F.lit(False))
+        for name, dtype in [("DatasetId", "string"), ("WorkspaceId", "string"), ("Status", "string"),
+                            ("StartTime", "timestamp"), ("EndTime", "timestamp"), ("ServiceExceptionJson", "string")]:
+            refresh_triage = refresh_triage.withColumn(name, F.lit(None).cast(dtype))
 
     # ── Level 3: EventLog join on hostname + time window ───────────────────
     if el_df is not None:
@@ -390,9 +398,9 @@ def build_silver_triage():
         triage_with_events = refresh_triage.withColumn(
             "failure_layer_os_event", F.lit(False)
         )
-        triage_with_events = triage_with_events.withColumn(
-            "evt_message", F.lit(None).cast(StringType())
-        )
+        for name, dtype in [("evt_time", "timestamp"), ("EventId", "int"), ("evt_level", "string"),
+                            ("evt_message", "string"), ("EventSource", "string")]:
+            triage_with_events = triage_with_events.withColumn(name, F.lit(None).cast(dtype))
 
     # Derive failure_layer summary
     triage_final = triage_with_events.withColumn(

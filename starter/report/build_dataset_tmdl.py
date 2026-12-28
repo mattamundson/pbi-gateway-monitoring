@@ -23,7 +23,7 @@ TABLES = DEF / "tables"
 SCHEMA = {
     "gold_gateway_health": [
         ("GatewayObjectId", "string"), ("last_heartbeat_utc", "dateTime"),
-        ("heartbeat_age_minutes", "int64"), ("cpu_pct_avg", "double"),
+        ("heartbeat_age_minutes", "double"), ("status_current", "string"), ("cpu_pct_avg", "double"),
         ("system_cpu_avg", "double"), ("mem_kb_avg", "double"),
         ("spool_free_pct", "double"), ("network_utilization_pct_avg", "double"),
         ("latency_ms_p95", "double"), ("error_rate_pct", "double"),
