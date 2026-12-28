@@ -98,16 +98,37 @@ Local SQLite checks exercise the predicate, not actual Activator transitions.
   no phantom detail records, and a missing disk measurement is null. The default
   roster expects every collector on every configured host; split-host topologies
   require a per-host roster design.
-- Event log collection uses a time-based checkpoint. Delayed records written
-  after the query but timestamped before its cutoff can be missed. A per-channel
-  bookmark or bounded overlap with stable record deduplication is still required
-  before claiming loss-free live event collection. Vendor collector modules also
-  require an approved pinned Windows version and native compatibility validation.
+- Event log collection now rereads a configurable, inclusive 15-minute default
+  overlap behind the last successful scan. Record identity hashes host, channel,
+  native record ID, UTC timestamp, provider and event ID; retained identities
+  prevent overlapping observations from being restaged. Record ID reuse with a
+  changed timestamp or channel is distinguished; an exactly identical identity
+  after a reset cannot be distinguished without a true log-generation token.
+  Delays outside the configured overlap, log truncation, changes in channel
+  filters, and lost checkpoints still require monitored reconciliation.
+  A local publication journal freezes the next checkpoint, output name and exact
+  JSON bytes before publishing. Recovery repeats the same path/bytes; Bronze
+  file-version transactions deduplicate that retry if transport preserves the
+  landing URI and bytes. This is not an end-to-end acknowledgement or guarantee
+  of exactly-once transport across renamed or transformed copies.
+  Existing timestamp-only checkpoints fail closed unless the operator explicitly
+  approves `-AllowLegacyOverlapReplay` (possible duplicate historical records).
+  Back up the checkpoint before migration; changing overlap or host also requires
+  review. New Bronze event rows retain nullable EventRecordId and EventKey; Delta
+  adds columns on append, old rows remain null. No live migration was executed.
+- The vendor lock in `starter/config/collector-modules.json` explicitly selects
+  the published DataGateway 3000.318.6 and MicrosoftPowerBIMgmt 1.3.84 module
+  families, including submodules. Collectors check and import exact versions
+  before authentication and reject mixed/wrong loaded versions. These are
+  candidate pins verified against official package metadata, not yet
+  native-validated vendor compatibility. PowerShell 7.4 or later is required.
 - The Windows CI job runs the eight required Pester suites with a discovery and
   execution gate for each. Linux mock tests and static analysis are supplemental
   evidence only. The disk-spool suite also ran via a synthetic drive qualifier and CIM mock;
   actual Windows drive/CIM and the complete hosted suite remain unverified.
-  Actual gateway service/account path testing is separate.
+  The shared Windows runner performs actual module imports, native command
+  discovery and read-only event-log metadata/filesystem probes before Pester;
+  actual gateway service/account path testing is separate.
 - PR #11's two machine/tenant registration scripts were not adopted: they require
   live account/host operations and contain environment-specific assumptions.
   Retain the original feature branch; the existing pilot guide and live runbook
@@ -158,6 +179,27 @@ Hosted CI is an independent gate.
 None of this is evidence that Windows-specific drive/CIM or live tenant systems
 were exercised. Full hosted CI remains mandatory before merge. The [portable scripts](../starter/tests/portable/) reproduce the local lanes.
 
+
+## Delayed-event and dependency follow-up (2026-12-28)
+
+- New event collector regressions reproduced missed late records, missing stable
+  identities, lack of pending-publication recovery, unsafe legacy migration and
+  stale-journal rollback before the changes. The final portable lane passed
+  45/45 tests; core and disk lanes passed 27/27 and 22/22, respectively
+  (94 total, no skipped or failed tests). Wrong vendor versions are rejected
+  before authentication in both collector suites.
+- Full gateway regressions passed 18/18 with actual Delta and 18/18 with Parquet
+  (including legacy event columns, long RecordId, and identical staged-file
+  recovery). All 16 Spark-free workflow commands passed. PowerShell parsed
+  30 scripts with zero syntax errors; CI-scope static analysis had zero errors
+  (10 warnings and 39 informational findings). These are local results only.
+- Package publication and dependency metadata: [DataGateway 3000.318.6](https://www.powershellgallery.com/packages/DataGateway/3000.318.6)
+  and [MicrosoftPowerBIMgmt 1.3.84](https://www.powershellgallery.com/packages/MicrosoftPowerBIMgmt/1.3.84).
+  Runtime imports and the Windows test runner use one lock, including the
+  published dependency families. Actual Windows vendor compatibility remains
+  unverified. Native Windows validation can be run without GitHub Actions
+  using the documented workstation command; no Windows execution host was
+  available during this follow-up. No tenant API or paid service was called.
 
 ## Graduation gates
 

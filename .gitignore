@@ -62,3 +62,10 @@ __pycache__/
 *.pyc
 .pytest_cache/
 starter/tests/synthetic_out/
+
+# --- Local monitoring payloads, event state and test reports (may contain private data) ---
+starter/output/
+**/pending_event_log.json
+**/watermark_event_log.json
+**/event_log.lock
+collector-pester.xml

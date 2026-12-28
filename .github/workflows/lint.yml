@@ -6,6 +6,7 @@ on:
       - 'scripts/**.ps1'
       - 'starter/collectors/**.ps1'
       - 'starter/deploy/**.ps1'
+      - 'starter/tests/Run-WindowsCollectorValidation.ps1'
       - 'PSScriptAnalyzerSettings.psd1'
       - '.github/workflows/lint.yml'
   pull_request:
@@ -13,6 +14,7 @@ on:
       - 'scripts/**.ps1'
       - 'starter/collectors/**.ps1'
       - 'starter/deploy/**.ps1'
+      - 'starter/tests/Run-WindowsCollectorValidation.ps1'
       - 'PSScriptAnalyzerSettings.psd1'
       - '.github/workflows/lint.yml'
   workflow_dispatch:
@@ -42,7 +44,7 @@ jobs:
           # Invoke-ScriptAnalyzer -Path takes a SINGLE string, not an array, so
           # scan each directory in turn and aggregate. (Passing an array throws
           # "Cannot convert System.Object[] to String required by parameter Path".)
-          $paths = @('./scripts', './starter/collectors', './starter/deploy') |
+          $paths = @('./scripts', './starter/collectors', './starter/deploy', './starter/tests/Run-WindowsCollectorValidation.ps1') |
             Where-Object { Test-Path $_ }
           $results = foreach ($p in $paths) {
             Invoke-ScriptAnalyzer -Path $p -Recurse -Settings $settings

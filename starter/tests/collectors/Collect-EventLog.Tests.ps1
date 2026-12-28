@@ -14,9 +14,10 @@ BeforeAll {
     [System.IO.Directory]::CreateDirectory($script:OutRoot) | Out-Null
 
     function New-FakeEvent {
-        param([int]$Id = 7034, [string]$Provider = 'On-premises data gateway', [string]$Message = 'gateway service crashed', [string]$Level = 'Error')
+        param([int]$Id = 7034, [string]$Provider = 'On-premises data gateway', [string]$Message = 'gateway service crashed', [string]$Level = 'Error', [long]$RecordId = 1, [datetime]$When = (Get-Date).ToUniversalTime().AddSeconds(-10))
         [pscustomobject]@{
-            TimeCreated      = (Get-Date).ToUniversalTime()
+            TimeCreated      = $When
+            RecordId         = $RecordId
             Id               = $Id
             LevelDisplayName = $Level
             ProviderName     = $Provider
@@ -53,6 +54,7 @@ BeforeAll {
 }
 
 AfterAll {
+    Remove-Variable GW_EVENT_TEST_TIMESTAMP,GW_EVENT_TEST_SECOND_PASS -Scope Global -ErrorAction SilentlyContinue
     if (Test-Path $script:OutRoot) { Remove-Item $script:OutRoot -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
@@ -143,6 +145,86 @@ Describe 'Collect-EventLog' {
                 ([datetime]$wm.LastProcessedUtc) | Should -BeLessThan ((Get-Date).ToUniversalTime().AddMinutes(-4)) -Because `
                     'both log sources share one watermark; a partial failure must not advance it, or the failed source''s window is silently skipped next run too'
             }
+        }
+    }
+
+    Context 'bounded overlap and durable record identity' {
+        It 'recovers late events inside the overlap and suppresses repeat observations across restarts' {
+            $out = Join-Path $script:OutRoot ([guid]::NewGuid().ToString('N'))
+            $global:GW_EVENT_TEST_TIMESTAMP = (Get-Date).ToUniversalTime().AddMinutes(-2)
+            $global:GW_EVENT_TEST_SECOND_PASS = $false
+            Mock Get-WinEvent -ParameterFilter { $FilterHashtable.LogName -eq 'System' } { @() }
+            Mock Get-WinEvent -ParameterFilter { $FilterHashtable.LogName -eq 'Application' } {
+                $records = @(New-FakeEvent -RecordId 101 -When $global:GW_EVENT_TEST_TIMESTAMP)
+                if ($global:GW_EVENT_TEST_SECOND_PASS) { $records += New-FakeEvent -RecordId 102 -When $global:GW_EVENT_TEST_TIMESTAMP }
+                $records | Where-Object { $_.TimeCreated -ge $FilterHashtable.StartTime -and $_.TimeCreated -le $FilterHashtable.EndTime }
+            }
+            & $script:Collector -OutputPath $out -WarningAction SilentlyContinue | Out-Null
+            $first = Get-ChildItem $out -Filter 'event_log_*.json' | Select-Object -First 1
+            (Get-Content $first.FullName -Raw | ConvertFrom-Json).EventCount | Should -Be 1
+            $global:GW_EVENT_TEST_SECOND_PASS = $true
+            & $script:Collector -OutputPath $out -WarningAction SilentlyContinue | Out-Null
+            & $script:Collector -OutputPath $out -WarningAction SilentlyContinue | Out-Null
+            $events = @(Get-ChildItem $out -Filter 'event_log_*.json' | ForEach-Object { (Get-Content $_.FullName -Raw | ConvertFrom-Json).Events })
+            $events.Count | Should -Be 2
+            @($events.EventRecordId | Sort-Object) | Should -Be @(101,102)
+            @($events.EventKey | Select-Object -Unique).Count | Should -Be 2
+        }
+
+        It 'does not merge records with the same identifier from distinct channels or a later generation' {
+            $global:GW_EVENT_TEST_TIMESTAMP = (Get-Date).ToUniversalTime().AddMinutes(-2)
+            Mock Get-WinEvent -ParameterFilter { $FilterHashtable.LogName -eq 'Application' } {
+                @(New-FakeEvent -RecordId 15 -When $global:GW_EVENT_TEST_TIMESTAMP
+                  New-FakeEvent -RecordId 15 -When ($global:GW_EVENT_TEST_TIMESTAMP.AddSeconds(1)))
+            }
+            Mock Get-WinEvent -ParameterFilter { $FilterHashtable.LogName -eq 'System' } {
+                New-FakeEvent -RecordId 15 -When $global:GW_EVENT_TEST_TIMESTAMP -Provider 'Service Control Manager'
+            }
+            $r = (Invoke-Collector).Result
+            $r.EventCount | Should -Be 3
+            @($r.Events.EventKey | Select-Object -Unique).Count | Should -Be 3
+        }
+
+        It 'refuses to migrate a legacy timestamp-only checkpoint without explicit replay approval' {
+            $out = Join-Path $script:OutRoot ([guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $out | Out-Null
+            @{ LastProcessedUtc = (Get-Date).ToUniversalTime().AddMinutes(-5).ToString('o') } |
+                ConvertTo-Json | Set-Content (Join-Path $out 'watermark_event_log.json')
+            Mock Get-WinEvent { @() }
+            { & $script:Collector -OutputPath $out } | Should -Throw '*legacy*'
+            @(Get-ChildItem $out -Filter 'event_log_*.json').Count | Should -Be 0
+        }
+
+        It 'rejects a stale publication journal instead of rolling a newer checkpoint backward' {
+            $out = Join-Path $script:OutRoot ([guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $out | Out-Null
+            $older = (Get-Date).ToUniversalTime().AddMinutes(-2).ToString('o')
+            $newer = (Get-Date).ToUniversalTime().AddMinutes(-1).ToString('o')
+            $state = @{ CheckpointVersion=2; LastProcessedUtc=$newer; FirstEligibleUtc=$older; CompletedEvents=@(); OverlapMinutes=15; GatewayHostName=$env:COMPUTERNAME }
+            $state | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $out 'watermark_event_log.json')
+            $state.LastProcessedUtc = $older
+            $payload = @{ CollectedAtUtc=$older; GatewayHostName=$env:COMPUTERNAME; EventCount=0; CollectionErrors=@(); Events=@() } | ConvertTo-Json -Depth 8
+            @{ FileName='event_log_stale.json'; PayloadJson=$payload; CheckpointJson=($state | ConvertTo-Json -Depth 8) } |
+                ConvertTo-Json -Depth 8 | Set-Content (Join-Path $out 'pending_event_log.json')
+            Mock Get-WinEvent { throw 'A stale journal must not query a new window' }
+            { & $script:Collector -OutputPath $out } | Should -Throw '*stale*'
+            ([datetime](Get-Watermark -OutputDir $out).LastProcessedUtc).ToUniversalTime().Ticks | Should -Be ([datetime]$newer).ToUniversalTime().Ticks
+            Test-Path (Join-Path $out 'event_log_stale.json') | Should -BeFalse
+        }
+
+        It 'recovers a pending publication with identical bytes before attempting another read' {
+            $out = Join-Path $script:OutRoot ([guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $out | Out-Null
+            $now = (Get-Date).ToUniversalTime().ToString('o')
+            $payload = @{ CollectedAtUtc=$now; GatewayHostName=$env:COMPUTERNAME; EventCount=0; CollectionErrors=@(); Events=@() } | ConvertTo-Json -Depth 8
+            $next = @{ CheckpointVersion=2; LastProcessedUtc=$now; FirstEligibleUtc=$now; CompletedEvents=@(); OverlapMinutes=15; GatewayHostName=$env:COMPUTERNAME } | ConvertTo-Json -Depth 8
+            @{ FileName='event_log_recovery.json'; PayloadJson=$payload; CheckpointJson=$next } |
+                ConvertTo-Json -Depth 8 | Set-Content (Join-Path $out 'pending_event_log.json')
+            Mock Get-WinEvent { throw 'A recovery run must not query a new window' }
+            & $script:Collector -OutputPath $out -WarningAction SilentlyContinue | Out-Null
+            [IO.File]::ReadAllText((Join-Path $out 'event_log_recovery.json')) | Should -BeExactly $payload
+            (Get-Watermark -OutputDir $out).CheckpointVersion | Should -Be 2
+            Test-Path (Join-Path $out 'pending_event_log.json') | Should -BeFalse
         }
     }
 

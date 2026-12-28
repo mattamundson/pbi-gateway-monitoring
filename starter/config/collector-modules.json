@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "minimumPowerShell": "7.4.0",
+  "Pester": "6.0.0",
+  "Gateway": [
+    {"Name": "DataGateway.Profile", "Version": "3000.318.6"},
+    {"Name": "DataGateway", "Version": "3000.318.6"}
+  ],
+  "PowerBI": [
+    {"Name": "MicrosoftPowerBIMgmt.Profile", "Version": "1.3.84"},
+    {"Name": "MicrosoftPowerBIMgmt.Admin", "Version": "1.3.84"},
+    {"Name": "MicrosoftPowerBIMgmt.Capacities", "Version": "1.3.84"},
+    {"Name": "MicrosoftPowerBIMgmt.Data", "Version": "1.3.84"},
+    {"Name": "MicrosoftPowerBIMgmt.Reports", "Version": "1.3.84"},
+    {"Name": "MicrosoftPowerBIMgmt.Workspaces", "Version": "1.3.84"},
+    {"Name": "MicrosoftPowerBIMgmt", "Version": "1.3.84"}
+  ]
+}

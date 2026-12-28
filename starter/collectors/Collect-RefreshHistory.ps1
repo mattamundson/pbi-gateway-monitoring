@@ -96,11 +96,8 @@ if (Test-Path $ConfigPath) {
 # ---------------------------------------------------------------------------
 # Module check
 # ---------------------------------------------------------------------------
-if (-not (Get-Module -ListAvailable -Name 'MicrosoftPowerBIMgmt' -ErrorAction SilentlyContinue)) {
-    Write-Error "MicrosoftPowerBIMgmt module is not installed. Run: Install-Module MicrosoftPowerBIMgmt -Scope AllUsers"
-    exit 1
-}
-Import-Module MicrosoftPowerBIMgmt -ErrorAction Stop
+. (Join-Path $PSScriptRoot 'CollectorModuleVersions.ps1')
+Import-LockedCollectorModuleSet -Group PowerBI
 
 # ---------------------------------------------------------------------------
 # Authenticate (service principal)

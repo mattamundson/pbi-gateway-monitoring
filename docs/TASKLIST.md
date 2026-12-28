@@ -28,14 +28,14 @@ live work; **backlog** = no completion claim.
 | T7 Materialize schema-drift warnings to a queryable table | local-tested | Header-only drift persisted and replay regression. |
 | T8 Stop silently swallowing table-read failures | local-tested | Read failure classification and missing-input checks. |
 | T9 Collapse the duplicated parsers and fix the false test coverage | partial | Shared parser and local tests; both raw and collector-envelope paths still exist; no production parity claim. |
-| T10 Fix collector silent-failure modes and spool-path discovery | partial | File-version checkpoint, log/version/mashup Pester, health snapshot; Windows collector gate open. |
+| T10 Fix collector silent-failure modes and spool-path discovery | partial | Content-version checkpoint, event overlap and crash-recovery journal, health snapshots; native Windows and live retention gates open. |
 
 ## Phase 1 — Operational observability
 
 | Task | Status | Evidence / boundary |
 |---|---|---|
-| T11 Pester suite for all seven collectors + bring them into CI lint scope | partial | Pester suites and hosted Windows workflow staged; full Windows execution required. |
-| T12 Cover the fifteen untested bronze ingest functions | partial | Local regressions cover selected Bronze contracts; not comprehensive collector coverage. |
+| T11 Pester suite for all seven collectors + bring them into CI lint scope | partial | Eight Pester suites, locked vendor versions and shared Windows validator; native execution required. |
+| T12 Cover the fifteen untested bronze ingest functions | partial | Local regressions cover selected Bronze contracts including event record identity; not comprehensive collector coverage. |
 | T13 Pipeline run log + heartbeat + external dead-man's switch | partial | Per-host collector status snapshot; independent dead-man and whole-pipeline operations not validated. |
 | T14 Validate the Activator rule set — schema and semantics | local-tested | Rule schema/vocabulary validation and negative-control suite; live transitions remain unverified. |
 | T15 Validate the KQL assets | backlog | No completion claim; consult implementation and applicable current verification. |

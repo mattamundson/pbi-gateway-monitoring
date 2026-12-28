@@ -9,7 +9,8 @@
     "bronze_disk_spool": "01_bronze_ingest.py:ingest_disk_spool",
     "bronze_gateway_datasources": "01_bronze_ingest.py:ingest_gateway_datasources",
     "bronze_inventory_observations": "01_bronze_ingest.py:ingest_gateway_inventory",
-    "bronze_collector_health": "01_bronze_ingest.py:ingest_collector_health"
+    "bronze_collector_health": "01_bronze_ingest.py:ingest_collector_health",
+    "bronze_event_log": "01_bronze_ingest.py:ingest_event_log"
   },
   "_materialization_note": "A table listed with \"materialized\": false is referenced by a rule or query but is NOT produced by any scheduled job in this repo. A rule pointing at one can never fire. See roadmap T42.",
   "tables": {
@@ -308,6 +309,32 @@
         "SchemaVersion": "int",
         "ClockSkewExceeded": "boolean",
         "CheckedAtUTC": "timestamp"
+      }
+    },
+    "bronze_event_log": {
+      "materialized": true,
+      "grain": "One observed Windows event per immutable collector file version; new collector suppresses overlapping observations by EventKey.",
+      "columns": {
+        "_landing_file": "string",
+        "_landing_file_id": "string",
+        "_ingested_at": "timestamp",
+        "GatewayHostName": "string",
+        "TimeCreated": "timestamp",
+        "EventId": "int",
+        "EventRecordId": {
+          "type": "long",
+          "note": "Native per-channel record ID; null for legacy payloads."
+        },
+        "EventKey": {
+          "type": "string",
+          "note": "SHA256 of host, channel, record ID, timestamp, provider, and event ID; null for legacy payloads."
+        },
+        "LevelDisplayName": "string",
+        "ProviderName": "string",
+        "LogName": "string",
+        "Message": "string",
+        "EventSource": "string",
+        "_partition_date": "date"
       }
     }
   }

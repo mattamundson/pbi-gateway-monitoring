@@ -85,11 +85,8 @@ if (Test-Path $ConfigPath) {
 # [ADAPTED-FROM-SQLvariant] SQLvariant uses Install-Module DataGateway
 # Reference: https://gist.github.com/SQLvariant/fd3b77e597fc6e13118636bf0d682383
 # ---------------------------------------------------------------------------
-if (-not (Get-Module -ListAvailable -Name 'DataGateway' -ErrorAction SilentlyContinue)) {
-    Write-Error "DataGateway PowerShell module is not installed. Run: Install-Module DataGateway -Scope AllUsers"
-    exit 1
-}
-Import-Module DataGateway -ErrorAction Stop
+. (Join-Path $PSScriptRoot 'CollectorModuleVersions.ps1')
+Import-LockedCollectorModuleSet -Group Gateway
 
 # ---------------------------------------------------------------------------
 # Authenticate

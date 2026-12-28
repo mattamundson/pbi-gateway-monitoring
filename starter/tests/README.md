@@ -49,7 +49,7 @@ fixture) feeds `validate_pipeline_sim.py`.
   explicitly selected local compatibility lane. Tests replay retention, header-only
   drift, source-file replay, query tracking grain, artifact mapping, recovery,
   and as-of gateway health; mixed inventory object/array shapes, empty observations,
-  inventory replay, failed-probe alert filtering, and collector freshness states.
+  inventory replay, failed-probe alert filtering, and collector freshness states; event identity and same-file journal replay.
 - `test_tenant_delta_chain.py`: mock API payloads through actual registered Delta
   Bronze and Gold tables, including empty snapshots.
 - `test_tenant_api_contracts.py`: offline fake-HTTP boundaries for full workspace
@@ -81,15 +81,32 @@ The GitHub Actions workflow is the canonical list of all local-equivalent tests.
 
 ## Windows collectors (Pester 6)
 
-The [Windows job](../../.github/workflows/tests.yml) runs eight collector suites.
-On a clean Windows machine with PowerShell 7, install Pester 6.0.0, DataGateway
-and MicrosoftPowerBIMgmt from PowerShell Gallery, then run the job's Pester
-configuration. The tests use temporary files and mocked service calls; do not
-register a gateway or sign in to a tenant. The job fails on no discovered or
-executed tests, failed/incomplete results, or a required suite without any pass.
-A denied gateway config read is a deterministic mocked fixture even when no
-gateway is installed; zero skipped tests are accepted in the hosted job. Live
-service path discovery remains a separate acceptance requirement.
+The [Windows job](../../.github/workflows/tests.yml) and workstation use the same
+runner. Use native Windows PowerShell **7.4+** (not Windows PowerShell 5.1 or WSL),
+from a checkout of the reviewed branch:
+
+```powershell
+pwsh -NoProfile -File starter/tests/Run-WindowsCollectorValidation.ps1 -InstallDependencies -ResultPath collector-pester.xml
+```
+
+The explicit opt-in downloads pinned packages from PowerShell Gallery into a
+new temporary directory (no global module installation or PSGallery trust
+setting changes). It uses the module-version lock in
+[`../config/collector-modules.json`](../config/collector-modules.json), including
+DataGateway.Profile 3000.318.6, DataGateway 3000.318.6, the full
+MicrosoftPowerBIMgmt 1.3.84 family, and Pester 6.0.0. Published versions were
+verified against official PowerShell Gallery package listings. Run without
+`-InstallDependencies` if those exact modules are already available in a clean
+session. The isolated dependency directory can be cleaned after exit.
+
+The runner checks actual loaded versions and command discovery, reads native
+Application/System log metadata and filesystem drive presence, then runs all
+eight Pester suites and emits XML. Vendor API calls and service/counter reads
+inside the suites are mocked, so no sign-in, gateway registration, live
+tenant access, subscription or paid workload is required. No raw event log
+contents are printed. It fails if any suite is missing, empty, skipped,
+inconclusive or failed. The native runner is not yet verified on a Windows host;
+live gateway permissions and behavior remain a separate acceptance requirement.
 
 Local Linux PowerShell can validate transferable logic and parse every script,
 but cannot prove Windows drive, CIM, performance-counter or service behavior.

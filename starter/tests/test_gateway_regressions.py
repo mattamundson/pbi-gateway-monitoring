@@ -213,6 +213,30 @@ class GatewayRegressionTests(unittest.TestCase):
         self.assertEqual(rows[0].GatewayHostName, "host")
         self.assertTrue(rows[0]._landing_file_id)
 
+    def test_event_recovery_replays_same_file_and_preserves_record_identity(self):
+        import json
+        bronze = load_notebook("01_bronze_ingest.py", "regression_event_recovery")
+        landing = self.root / "landing"
+        landing.mkdir()
+        bronze.LANDING_PATH = str(landing)
+        bronze.BRONZE_PATH = str(self.root / "Tables")
+        common = {"CollectedAtUtc": "2026-07-02T10:05:00Z", "GatewayHostName": "host"}
+        legacy = {"TimeCreated":"2026-07-02T10:01:00Z", "EventId":7034, "LogName":"System"}
+        keyed = {**legacy, "EventRecordId": 9000000001, "EventKey": "a" * 64}
+        (landing / "event_log_legacy.json").write_text(json.dumps({**common, "Events":[legacy]}))
+        bronze.ingest_event_log()
+        f = landing / "event_log_retry.json"
+        raw = json.dumps({**common, "Events":[keyed]})
+        f.write_text(raw)
+        bronze.ingest_event_log()
+        f.unlink()
+        f.write_text(raw)
+        bronze.ingest_event_log()
+        rows = self.spark.read.format(FORMAT).option("mergeSchema", "true").load(str(self.root / "Tables/bronze_event_log")).collect()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({r.EventKey for r in rows}, {None, "a" * 64})
+        self.assertEqual(next(r.EventRecordId for r in rows if r.EventKey), 9000000001)
+
     def test_query_start_join_matches_tracking_id(self):
         silver = load_notebook("02_silver_correlate.py", "regression_qs_grain")
         at = self.seed_failed_queries()

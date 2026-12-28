@@ -106,8 +106,8 @@ BeforeAll {
     }
 
     function Set-CommonMocks {
-        Mock -CommandName Get-Module -MockWith { [pscustomobject]@{ Name = 'DataGateway' } } -ParameterFilter { $Name -eq 'DataGateway' }
-        Mock -CommandName Import-Module -MockWith { } -ParameterFilter { $Name -eq 'DataGateway' }
+        Mock -CommandName Get-Module -MockWith { [pscustomobject]@{ Name = $Name; Version = [version]'3000.318.6' } } -ParameterFilter { $Name -like 'DataGateway*' }
+        Mock -CommandName Import-Module -MockWith { } -ParameterFilter { $Name -like 'DataGateway*' }
         Mock -CommandName Connect-DataGatewayServiceAccount -MockWith { }
         Mock -CommandName Disconnect-DataGatewayServiceAccount -MockWith { }
         Mock -CommandName Get-DataGatewayAvailableUpdates -MockWith {
@@ -253,6 +253,14 @@ Describe 'Get-GatewayInventory' {
 
             $run = Invoke-Collector
             $run.ExitCode | Should -Be 1
+        }
+
+        It 'fails before authentication when only an incompatible DataGateway version is available' {
+            Set-CommonMocks
+            Mock -CommandName Get-Module -MockWith { [pscustomobject]@{ Name = 'DataGateway'; Version = [version]'0.0.1' } } -ParameterFilter { $Name -eq 'DataGateway' }
+            $run = Invoke-Collector
+            $run.ExitCode | Should -Be 1
+            $run.StdOut | Should -Match 'requires version'
         }
 
         It 'exits 1 when service-principal authentication fails' {

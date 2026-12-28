@@ -150,7 +150,7 @@ Before forking and deploying, confirm you have:
 - **Fabric Workspace Admin** role on at least one workspace.
 - **Service principal** registered in Entra ID, with a client secret stored in Azure Key Vault.
 - **Workspace Monitoring enabled** on your test workspace (or willingness to enable it — this is the prerequisite for identity attribution).
-- **PowerShell 7** on each gateway host.
+- **PowerShell 7.4+** on each gateway host; use the [pinned collector modules](starter/config/collector-modules.json) and [Windows validation runner](starter/tests/README.md).
 
 See [`starter/config/credentials.md`](starter/config/credentials.md) for the full credential model.
 

@@ -68,8 +68,8 @@ BeforeAll {
     }
 
     function Set-CommonMocks {
-        Mock -CommandName Get-Module -MockWith { [pscustomobject]@{ Name = 'MicrosoftPowerBIMgmt' } } -ParameterFilter { $Name -eq 'MicrosoftPowerBIMgmt' }
-        Mock -CommandName Import-Module -MockWith { } -ParameterFilter { $Name -eq 'MicrosoftPowerBIMgmt' }
+        Mock -CommandName Get-Module -MockWith { [pscustomobject]@{ Name = $Name; Version = [version]'1.3.84' } } -ParameterFilter { $Name -like 'MicrosoftPowerBIMgmt*' }
+        Mock -CommandName Import-Module -MockWith { } -ParameterFilter { $Name -like 'MicrosoftPowerBIMgmt*' }
         Mock -CommandName Connect-PowerBIServiceAccount -MockWith { }
         Mock -CommandName Disconnect-PowerBIServiceAccount -MockWith { }
     }
@@ -159,6 +159,14 @@ Describe 'Collect-RefreshHistory' {
 
             $run = Invoke-Collector
             $run.ExitCode | Should -Be 1
+        }
+
+        It 'fails before authentication when only an incompatible MicrosoftPowerBIMgmt version is available' {
+            Set-CommonMocks
+            Mock -CommandName Get-Module -MockWith { [pscustomobject]@{ Name = 'MicrosoftPowerBIMgmt'; Version = [version]'0.0.1' } } -ParameterFilter { $Name -eq 'MicrosoftPowerBIMgmt' }
+            $run = Invoke-Collector
+            $run.ExitCode | Should -Be 1
+            $run.StdOut | Should -Match 'requires version'
         }
 
         It 'exits 1 when service-principal authentication fails' {

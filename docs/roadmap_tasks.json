@@ -92,7 +92,7 @@
       "title": "Fix collector silent-failure modes and spool-path discovery",
       "size": "M",
       "status": "partial",
-      "evidence": "File-version checkpoint, log/version/mashup Pester, health snapshot; Windows collector gate open."
+      "evidence": "Content-version checkpoint, event overlap and crash-recovery journal, health snapshots; native Windows and live retention gates open."
     },
     {
       "id": "T11",
@@ -100,7 +100,7 @@
       "title": "Pester suite for all seven collectors + bring them into CI lint scope",
       "size": "L",
       "status": "partial",
-      "evidence": "Pester suites and hosted Windows workflow staged; full Windows execution required."
+      "evidence": "Eight Pester suites, locked vendor versions and shared Windows validator; native execution required."
     },
     {
       "id": "T12",
@@ -108,7 +108,7 @@
       "title": "Cover the fifteen untested bronze ingest functions",
       "size": "L",
       "status": "partial",
-      "evidence": "Local regressions cover selected Bronze contracts; not comprehensive collector coverage."
+      "evidence": "Local regressions cover selected Bronze contracts including event record identity; not comprehensive collector coverage."
     },
     {
       "id": "T13",

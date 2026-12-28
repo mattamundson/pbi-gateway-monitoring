@@ -879,7 +879,7 @@ def ingest_event_log():
     """Ingest Windows Event Log JSON from Collect-EventLog.ps1."""
     df = _read_staged_json(f"{LANDING_PATH}/event_log_*.json", schema=(
         "CollectedAtUtc string, GatewayHostName string, Events array<struct<TimeCreated:string,"
-        "EventId:int,LevelDisplayName:string,ProviderName:string,LogName:string,Message:string,EventSource:string>>"))
+        "EventId:int,EventRecordId:long,EventKey:string,LevelDisplayName:string,ProviderName:string,LogName:string,Message:string,EventSource:string>>"))
     if df is None:
         return
 
@@ -896,6 +896,8 @@ def ingest_event_log():
             "GatewayHostName",
             F.col("evt.TimeCreated").cast(TimestampType()).alias("TimeCreated"),
             F.col("evt.EventId").cast("int").alias("EventId"),
+            F.col("evt.EventRecordId").alias("EventRecordId"),
+            F.col("evt.EventKey").alias("EventKey"),
             F.col("evt.LevelDisplayName").alias("LevelDisplayName"),
             F.col("evt.ProviderName").alias("ProviderName"),
             F.col("evt.LogName").alias("LogName"),
