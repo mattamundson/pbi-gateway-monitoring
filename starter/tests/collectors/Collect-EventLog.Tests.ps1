@@ -9,6 +9,10 @@
 # =============================================================================
 
 BeforeAll {
+    $script:TestGatewayHostName = $env:COMPUTERNAME
+    if ([string]::IsNullOrWhiteSpace($script:TestGatewayHostName)) {
+        $script:TestGatewayHostName = [Environment]::MachineName
+    }
     $script:Collector = (Resolve-Path (Join-Path $PSScriptRoot '..\..\collectors\Collect-EventLog.ps1')).Path
     $script:OutRoot = Join-Path ([System.IO.Path]::GetTempPath()) "gwmon_pester_$([guid]::NewGuid().ToString('N').Substring(0,8))"
     [System.IO.Directory]::CreateDirectory($script:OutRoot) | Out-Null
@@ -54,7 +58,7 @@ BeforeAll {
 }
 
 AfterAll {
-    Remove-Variable GW_EVENT_TEST_TIMESTAMP,GW_EVENT_TEST_SECOND_PASS -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable GW_EVENT_TEST_TIMESTAMP,GW_EVENT_TEST_SECOND_PASS,GW_EVENT_TEST_HOST_FALLBACK_TIMESTAMP -Scope Global -ErrorAction SilentlyContinue
     if (Test-Path $script:OutRoot) { Remove-Item $script:OutRoot -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
@@ -74,6 +78,30 @@ Describe 'Collect-EventLog' {
             $r.EventCount | Should -Be 2
             ($r.Events | Where-Object { $_.LogName -eq 'Application' }).Count | Should -Be 1
             ($r.Events | Where-Object { $_.LogName -eq 'System' }).Count | Should -Be 1
+        }
+
+        It 'keeps host identity and deduplication when COMPUTERNAME is absent' {
+            $original = $env:COMPUTERNAME
+            $hostName = [Environment]::MachineName
+            $global:GW_EVENT_TEST_HOST_FALLBACK_TIMESTAMP = (Get-Date).ToUniversalTime().AddSeconds(-10)
+            Mock Get-WinEvent -ParameterFilter { $FilterHashtable.LogName -eq 'System' } { @() }
+            Mock Get-WinEvent -ParameterFilter { $FilterHashtable.LogName -eq 'Application' } {
+                New-FakeEvent -RecordId 200 -When $global:GW_EVENT_TEST_HOST_FALLBACK_TIMESTAMP
+            }
+            try {
+                Remove-Item Env:COMPUTERNAME -ErrorAction SilentlyContinue
+                $first = Invoke-Collector
+                $first.Result.EventCount | Should -Be 1
+                $first.Result.Events[0].GatewayHostName | Should -Be $hostName
+                (Get-Watermark -OutputDir $first.OutputDir).GatewayHostName | Should -Be $hostName
+                $env:COMPUTERNAME = $hostName
+                & $script:Collector -OutputPath $first.OutputDir -WarningAction SilentlyContinue | Out-Null
+                $files = Get-ChildItem -LiteralPath $first.OutputDir -Filter 'event_log_*.json'
+                $events = @($files | ForEach-Object { (Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json).Events })
+                $events.Count | Should -Be 1
+            } finally {
+                $env:COMPUTERNAME = $original
+            }
         }
 
         It 'filters out System log events that do not mention the gateway service' {
@@ -200,10 +228,10 @@ Describe 'Collect-EventLog' {
             New-Item -ItemType Directory -Path $out | Out-Null
             $older = (Get-Date).ToUniversalTime().AddMinutes(-2).ToString('o')
             $newer = (Get-Date).ToUniversalTime().AddMinutes(-1).ToString('o')
-            $state = @{ CheckpointVersion=2; LastProcessedUtc=$newer; FirstEligibleUtc=$older; CompletedEvents=@(); OverlapMinutes=15; GatewayHostName=$env:COMPUTERNAME }
+            $state = @{ CheckpointVersion=2; LastProcessedUtc=$newer; FirstEligibleUtc=$older; CompletedEvents=@(); OverlapMinutes=15; GatewayHostName=$script:TestGatewayHostName }
             $state | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $out 'watermark_event_log.json')
             $state.LastProcessedUtc = $older
-            $payload = @{ CollectedAtUtc=$older; GatewayHostName=$env:COMPUTERNAME; EventCount=0; CollectionErrors=@(); Events=@() } | ConvertTo-Json -Depth 8
+            $payload = @{ CollectedAtUtc=$older; GatewayHostName=$script:TestGatewayHostName; EventCount=0; CollectionErrors=@(); Events=@() } | ConvertTo-Json -Depth 8
             @{ FileName='event_log_stale.json'; PayloadJson=$payload; CheckpointJson=($state | ConvertTo-Json -Depth 8) } |
                 ConvertTo-Json -Depth 8 | Set-Content (Join-Path $out 'pending_event_log.json')
             Mock Get-WinEvent { throw 'A stale journal must not query a new window' }
@@ -216,8 +244,8 @@ Describe 'Collect-EventLog' {
             $out = Join-Path $script:OutRoot ([guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Path $out | Out-Null
             $now = (Get-Date).ToUniversalTime().ToString('o')
-            $payload = @{ CollectedAtUtc=$now; GatewayHostName=$env:COMPUTERNAME; EventCount=0; CollectionErrors=@(); Events=@() } | ConvertTo-Json -Depth 8
-            $next = @{ CheckpointVersion=2; LastProcessedUtc=$now; FirstEligibleUtc=$now; CompletedEvents=@(); OverlapMinutes=15; GatewayHostName=$env:COMPUTERNAME } | ConvertTo-Json -Depth 8
+            $payload = @{ CollectedAtUtc=$now; GatewayHostName=$script:TestGatewayHostName; EventCount=0; CollectionErrors=@(); Events=@() } | ConvertTo-Json -Depth 8
+            $next = @{ CheckpointVersion=2; LastProcessedUtc=$now; FirstEligibleUtc=$now; CompletedEvents=@(); OverlapMinutes=15; GatewayHostName=$script:TestGatewayHostName } | ConvertTo-Json -Depth 8
             @{ FileName='event_log_recovery.json'; PayloadJson=$payload; CheckpointJson=$next } |
                 ConvertTo-Json -Depth 8 | Set-Content (Join-Path $out 'pending_event_log.json')
             Mock Get-WinEvent { throw 'A recovery run must not query a new window' }

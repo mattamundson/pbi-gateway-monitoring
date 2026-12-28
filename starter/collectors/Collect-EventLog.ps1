@@ -67,6 +67,11 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+$gatewayHostName = $env:COMPUTERNAME
+if ([string]::IsNullOrWhiteSpace($gatewayHostName)) {
+    $gatewayHostName = [Environment]::MachineName
+}
+
 if (-not (Test-Path $OutputPath)) { New-Item -ItemType Directory -Path $OutputPath | Out-Null }
 $watermarkPath = Join-Path $OutputPath 'watermark_event_log.json'
 $journalPath = Join-Path $OutputPath 'pending_event_log.json'
@@ -98,7 +103,7 @@ function Write-AtomicEventText([string]$Path, [string]$Content) {
 
 function Assert-EventCheckpoint($State) {
     if ($State.CheckpointVersion -ne 2 -or $State.OverlapMinutes -ne $OverlapMinutes -or
-        $State.GatewayHostName -ne $env:COMPUTERNAME) {
+        $State.GatewayHostName -ne $gatewayHostName) {
         throw 'Event checkpoint version, host, or overlap changed. Review state before resuming.'
     }
     $first = Convert-EventCheckpointUtc $State.FirstEligibleUtc
@@ -129,7 +134,7 @@ function Complete-EventPublication($Pending) {
         }
     }
     $payload = $Pending.PayloadJson | ConvertFrom-Json
-    if ($payload.GatewayHostName -ne $env:COMPUTERNAME -or
+    if ($payload.GatewayHostName -ne $gatewayHostName -or
         $payload.EventCount -ne @($payload.Events).Count -or @($payload.CollectionErrors).Count -ne 0 -or
         (Convert-EventCheckpointUtc $payload.CollectedAtUtc) -ne (Convert-EventCheckpointUtc $nextState.LastProcessedUtc)) {
         throw 'Invalid pending event publication payload.'
@@ -154,7 +159,7 @@ function Convert-GatewayEvent($EventRecord, [string]$Channel, [string]$Source) {
     $time = $EventRecord.TimeCreated.ToUniversalTime().ToString('o')
     # RecordId is scoped to a channel. Timestamp and provider disambiguate
     # normal record-ID reuse after a clear, not a formally unique log generation.
-    $identity = @($env:COMPUTERNAME.ToLowerInvariant(), $Channel, [long]$EventRecord.RecordId,
+    $identity = @($gatewayHostName.ToLowerInvariant(), $Channel, [long]$EventRecord.RecordId,
         $time, [string]$EventRecord.ProviderName, [int]$EventRecord.Id) | ConvertTo-Json -Compress
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $key = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($identity))).Replace('-', '').ToLowerInvariant() }
@@ -162,7 +167,7 @@ function Convert-GatewayEvent($EventRecord, [string]$Channel, [string]$Source) {
     return @{
         TimeCreated=$time; EventId=$EventRecord.Id; EventRecordId=[long]$EventRecord.RecordId; EventKey=$key
         LevelDisplayName=$EventRecord.LevelDisplayName; ProviderName=$EventRecord.ProviderName; LogName=$Channel
-        Message=$EventRecord.Message; GatewayHostName=$env:COMPUTERNAME; EventSource=$Source
+        Message=$EventRecord.Message; GatewayHostName=$gatewayHostName; EventSource=$Source
     }
 }
 
@@ -180,14 +185,14 @@ try {
 
     $initial = $collectedAtUtc.AddMinutes(-$LookbackMinutes)
     $watermark = @{ CheckpointVersion=2; LastProcessedUtc=$initial.ToString('o'); FirstEligibleUtc=$initial.ToString('o');
-        CompletedEvents=@(); OverlapMinutes=$OverlapMinutes; GatewayHostName=$env:COMPUTERNAME }
+        CompletedEvents=@(); OverlapMinutes=$OverlapMinutes; GatewayHostName=$gatewayHostName }
     if (Test-Path -LiteralPath $watermarkPath) {
         $watermark = Get-Content -LiteralPath $watermarkPath -Raw | ConvertFrom-Json
         if (-not $watermark.PSObject.Properties['CheckpointVersion']) {
             if (-not $AllowLegacyOverlapReplay) { throw 'Legacy timestamp-only event checkpoint: review historical duplicates and explicitly approve overlap replay.' }
             $last = Convert-EventCheckpointUtc $watermark.LastProcessedUtc
             $watermark = @{ CheckpointVersion=2; LastProcessedUtc=$last.ToString('o'); FirstEligibleUtc=$last.AddMinutes(-$OverlapMinutes).ToString('o');
-                CompletedEvents=@(); OverlapMinutes=$OverlapMinutes; GatewayHostName=$env:COMPUTERNAME }
+                CompletedEvents=@(); OverlapMinutes=$OverlapMinutes; GatewayHostName=$gatewayHostName }
         }
     } else {
         # Establish the initial floor even if the first source read fails.
@@ -313,7 +318,7 @@ try {
         }
     }
     $output = @{
-        CollectedAtUtc=$collectedAtUtc.ToString('o'); GatewayHostName=$env:COMPUTERNAME
+        CollectedAtUtc=$collectedAtUtc.ToString('o'); GatewayHostName=$gatewayHostName
         EventCount=$newEvents.Count; CollectionErrors=$collectionErrors; Events=$newEvents
     }
     $timestamp = $collectedAtUtc.ToString('yyyyMMdd_HHmmss_fffffff')
@@ -325,7 +330,7 @@ try {
         $retentionFloor = $collectedAtUtc.AddMinutes(-$OverlapMinutes)
         $retained = @($seen.Values | Where-Object { (Convert-EventCheckpointUtc $_.TimeCreated) -ge $retentionFloor } | Sort-Object EventKey)
         $next = @{CheckpointVersion=2; LastProcessedUtc=$collectedAtUtc.ToString('o'); FirstEligibleUtc=$first.ToString('o');
-            CompletedEvents=$retained; OverlapMinutes=$OverlapMinutes; GatewayHostName=$env:COMPUTERNAME}
+            CompletedEvents=$retained; OverlapMinutes=$OverlapMinutes; GatewayHostName=$gatewayHostName}
         $pending = @{FileName=$fileName; PayloadJson=$payloadJson; CheckpointJson=($next | ConvertTo-Json -Depth 8)}
         Write-AtomicEventText $journalPath ($pending | ConvertTo-Json -Depth 8)
         $null = Complete-EventPublication $pending
