@@ -193,12 +193,15 @@ def build_silver_triage():
 
     triage_base = failed_qe.select(
         "RequestId",
+        "QueryTrackingId",
         "GatewayObjectId",
         "DataSource",
         "QueryType",
         "QueryExecutionEndTimeUTC",
         "ErrorMessage",
         "artifact_id",
+        (F.col("_gateway_host") if "_gateway_host" in failed_qe.columns
+         else F.lit(None).cast(StringType())).alias("_gateway_host"),
         F.col("SpoolingTotalDataSize").alias("SpoolBytes"),
     ).withColumnRenamed("QueryExecutionEndTimeUTC", "qe_end_time")
 
@@ -224,6 +227,17 @@ def build_silver_triage():
             .withColumn("triage_confidence", F.lit("EXACT_REQUESTID"))
             .withColumn("failure_layer_refresh", F.lit(True))
             .drop("rh_RequestId")
+            # Collector replays can repeat or revise a refresh record. Preserve
+            # the query grain and choose the nearest service observation, then
+            # stable secondary fields when times tie.
+            .withColumn("_exact_rank", F.row_number().over(
+                Window.partitionBy("RequestId", "QueryTrackingId").orderBy(
+                    F.abs(F.unix_timestamp("qe_end_time") - F.unix_timestamp("EndTime")).asc_nulls_last(),
+                    F.col("EndTime").desc_nulls_last(), F.col("StartTime").desc_nulls_last(),
+                    F.col("DatasetId").asc_nulls_last(), F.col("WorkspaceId").asc_nulls_last(),
+                    F.col("Status").asc_nulls_last(), F.col("ServiceExceptionJson").asc_nulls_last(),
+                )))
+            .filter(F.col("_exact_rank") == 1).drop("_exact_rank")
         )
 
         # ── Level 2: Time-window join for rows without exact match ──────────
@@ -242,7 +256,7 @@ def build_silver_triage():
         # U15: this non-equi window join can match ONE gateway query to MANY refresh
         # rows that fall inside ±TRIAGE_TIME_WINDOW_SECS, duplicating the query and
         # inflating failure counts. Keep only the nearest-in-time refresh per query
-        # (row_number over RequestId, ordered by |Δt|) so one query maps to <=1
+        # (row_number over RequestId + QueryTrackingId, ordered by |Δt|) so one query maps to <=1
         # refresh record. A query with no match keeps its single all-null row
         # (gap = null -> nulls_last -> rank 1) and stays GATEWAY_ONLY. The window
         # dedup structurally guarantees output row-count <= input, closing the fan-out.
@@ -268,8 +282,11 @@ def build_silver_triage():
             .withColumn(
                 "_tw_rank",
                 F.row_number().over(
-                    Window.partitionBy(F.col("qe.RequestId")).orderBy(
-                        F.col("_tw_gap").asc_nulls_last()
+                    Window.partitionBy(F.col("qe.RequestId"), F.col("qe.QueryTrackingId")).orderBy(
+                        F.col("_tw_gap").asc_nulls_last(),
+                        F.col("rh.EndTime").desc_nulls_last(), F.col("rh.StartTime").desc_nulls_last(),
+                        F.col("rh.DatasetId").asc_nulls_last(), F.col("rh.WorkspaceId").asc_nulls_last(),
+                        F.col("rh.Status").asc_nulls_last(), F.col("rh.ServiceExceptionJson").asc_nulls_last(),
                     )
                 ),
             )
@@ -283,12 +300,14 @@ def build_silver_triage():
             )
             .select(
                 "qe.RequestId",
+                "qe.QueryTrackingId",
                 "qe.GatewayObjectId",
                 "qe.DataSource",
                 "qe.QueryType",
                 "qe.qe_end_time",
                 "qe.ErrorMessage",
                 "qe.artifact_id",
+                "qe._gateway_host",
                 "qe.SpoolBytes",
                 "rh.DatasetId",
                 "rh.WorkspaceId",
@@ -321,22 +340,23 @@ def build_silver_triage():
             F.col("EventSource"),
         )
 
-        # Left join: event log ±EVENT_LOG_TIME_WINDOW_SECS around qe_end_time
-        # [BEST-EFFORT] Host-level only; no GatewayObjectId correlation
+        # Left join: same host and ±EVENT_LOG_TIME_WINDOW_SECS around qe_end_time.
+        # [BEST-EFFORT] No GatewayObjectId correlation; missing host means no match.
         # U15 (event-log arm): a single triage row can fall within ±window of MANY
         # OS events, fanning one query into N rows and double-counting failures.
         # Keep only the NEAREST-in-time OS event per triage query (row_number over
-        # the query's RequestId by |Δt|, nulls_last so no-match stays one row).
+        # the query execution's RequestId + QueryTrackingId by |Δt|, nulls_last).
         # Structurally guarantees output row-count <= input for this arm too.
         # [Fabric-verify-pending: compile-checked here; window semantics run in Spark.]
         triage_with_events = (
             refresh_triage.alias("tr")
             .join(
                 el_errors.alias("el"),
-                F.abs(
+                (F.lower(F.trim(F.col("tr._gateway_host"))) == F.lower(F.trim(F.col("el.GatewayHostName")))) &
+                (F.abs(
                     F.unix_timestamp("tr.qe_end_time") - F.unix_timestamp("el.evt_time")
                 )
-                <= EVENT_LOG_TIME_WINDOW_SECS,
+                <= EVENT_LOG_TIME_WINDOW_SECS),
                 how="left",
             )
             .withColumn(
@@ -346,8 +366,10 @@ def build_silver_triage():
             .withColumn(
                 "_evt_rank",
                 F.row_number().over(
-                    Window.partitionBy(F.col("tr.RequestId")).orderBy(
-                        F.col("_evt_gap").asc_nulls_last()
+                    Window.partitionBy(F.col("tr.RequestId"), F.col("tr.QueryTrackingId")).orderBy(
+                        F.col("_evt_gap").asc_nulls_last(), F.col("el.evt_time").asc_nulls_last(),
+                        F.col("el.EventId").asc_nulls_last(), F.col("el.evt_message").asc_nulls_last(),
+                        F.col("el.evt_level").asc_nulls_last(), F.col("el.EventSource").asc_nulls_last(),
                     )
                 ),
             )
@@ -381,17 +403,16 @@ def build_silver_triage():
         .otherwise(F.lit("UNKNOWN")),
     ).withColumn("_partition_date", F.to_date(F.col("qe_end_time")))
 
-    # U15 guardrail: the silver triage row-count must never exceed the number of
-    # failed gateway queries we started from. The three time-window arms above are
-    # each nearest-match-deduped; this assertion makes the invariant explicit and
-    # fails loudly if a future edit reintroduces fan-out.
+    # U15 guardrail: exactly one row per failed query execution. Checking only
+    # for fan-out (<=) would permit silent loss when multiple tracking IDs share
+    # a RequestId.
     _in = failed_qe.count()
     _out = triage_final.count()
-    assert _out <= _in, (
-        f"silver_triage fan-out detected: {_out} output rows > {_in} failed input queries. "
-        "A time-window join lost its nearest-match dedup (U15)."
+    assert _out == _in, (
+        f"silver_triage grain violation: {_out} output rows != {_in} failed input queries. "
+        "A correlation join multiplied or lost a query execution."
     )
-    print(f"[U15] silver_triage rows {_out} <= failed input {_in} (no fan-out)")
+    print(f"[U15] silver_triage rows {_out} == failed input {_in} (grain preserved)")
 
     write_silver(triage_final, "silver_triage", partition_cols=["_partition_date"])
 
@@ -527,6 +548,11 @@ def build_silver_network_correlated():
         )
         return
 
+    # A raw CSV may not carry host provenance. Never match unrelated NIC rows
+    # when a host cannot be established; retain the query with null metrics.
+    if "_gateway_host" not in silver_qe.columns:
+        silver_qe = silver_qe.withColumn("_gateway_host", F.lit(None).cast(StringType()))
+
     # Use the NIC with highest bandwidth utilization at each collection time
     # as the "representative" NIC for the gateway (typically the primary LAN adapter)
     net_agg = net_df.groupBy("GatewayHostName", "CollectedAtUTC").agg(
@@ -555,7 +581,7 @@ def build_silver_network_correlated():
         )
         # U15: with a ~5-min NIC collection cadence and a ±5-min window, more than
         # one net_agg sample can fall in range and fan the query row out. Keep the
-        # nearest NIC sample per query (row_number over RequestId by |Δt|) so one
+        # nearest NIC sample per query (row_number over RequestId + QueryTrackingId) so one
         # query maps to <=1 network row; a query with no sample keeps its single
         # all-null row. Structurally guarantees output row-count <= input.
         # [Fabric-verify-pending: compile-checked here; window semantics run in Spark.]
@@ -569,8 +595,8 @@ def build_silver_network_correlated():
         .withColumn(
             "_net_rank",
             F.row_number().over(
-                Window.partitionBy(F.col("qe.RequestId")).orderBy(
-                    F.col("_net_gap").asc_nulls_last()
+                Window.partitionBy(F.col("qe.RequestId"), F.col("qe.QueryTrackingId")).orderBy(
+                    F.col("_net_gap").asc_nulls_last(), F.col("net.CollectedAtUTC").asc_nulls_last()
                 )
             ),
         )
@@ -578,6 +604,7 @@ def build_silver_network_correlated():
         .drop("_net_rank", "_net_gap")
         .select(
             "qe.RequestId",
+            "qe.QueryTrackingId",
             "qe.GatewayObjectId",
             "qe.DataSource",
             "qe.QueryType",

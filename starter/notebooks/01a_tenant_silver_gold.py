@@ -108,20 +108,39 @@ def _duration_seconds(start: str | None, end: str | None) -> float:
 # I/O — JSON landing (mock/CI) or Delta (cluster)
 # ---------------------------------------------------------------------------
 def _read_bronze_json(table: str) -> list:
+    if _SPARK and not os.getenv("FORCE_JSON_LANDING"):
+        if not spark.catalog.tableExists(table):
+            print(f"[01a] bronze table missing: {table} -> treating as empty")
+            return []
+        # The production extractor writes registered Delta tables, not local
+        # JSON files. Decode each nested record for the existing pure transforms.
+        return [json.loads(record) for record in spark.table(table).toJSON().toLocalIterator()]
     path = os.path.join(LANDING_PATH, f"{table}.json")
     if not os.path.exists(path):
         print(f"[01a] bronze missing: {path} -> treating as empty")
         return []
-    return json.load(open(path))
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+_GOLD_SCHEMAS = {
+    "gold_inventory": "ItemId string, ItemName string, ItemKind string, WorkspaceId string, WorkspaceName string, CapacityId string",
+    "gold_activities": "ActivityId string, UserId string, Operation string, WorkspaceId string, CapacityId string, ActivityDate string",
+    "gold_refreshables": "DatasetId string, DatasetName string, WorkspaceId string, CapacityId string, Status string, duration_seconds double, RefreshDate string",
+}
 
 
 def _write_gold(rows: list[dict], table: str) -> int:
     if _SPARK and not os.getenv("FORCE_JSON_LANDING"):
-        if not rows:
-            print(f"[gold] {table}: 0 rows (table still defined; page renders empty)")
-            return 0
-        df = spark.createDataFrame(rows)
-        df.write.format("delta").mode("overwrite").option("mergeSchema", "true").saveAsTable(table)
+        from pyspark.sql import functions as F
+        from gateway_bronze_lib import write_registered_delta_snapshot
+        # Keep the report contract stable even when a snapshot is empty or a
+        # column contains only nulls. The TMDL dateTime fields require timestamps.
+        df = spark.createDataFrame(rows, _GOLD_SCHEMAS[table])
+        for column in ("ActivityDate", "RefreshDate"):
+            if column in df.columns:
+                df = df.withColumn(column, F.to_timestamp(F.concat(F.col(column), F.lit("Z"))))
+        write_registered_delta_snapshot(spark, df, table)
         print(f"[gold] {table}: wrote {len(rows)} rows (delta)")
         return len(rows)
     os.makedirs(GOLD_PATH, exist_ok=True)

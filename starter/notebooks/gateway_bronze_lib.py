@@ -434,6 +434,23 @@ def read_table_strict(spark, path: str, table_name: str, fmt: str = "delta"):
         ) from exc
 
 
+def write_registered_delta_snapshot(spark, df, table_name):
+    """Create a registered Delta table, or transactionally replace its snapshot.
+
+    Resolve the existing Delta location rather than dropping/recreating the
+    table. OSS Delta's V2 catalog can reject saveAsTable(mode='overwrite') as
+    unsupported truncate; the Delta path writer preserves table registration.
+    """
+    from delta.tables import DeltaTable
+
+    if not spark.catalog.tableExists(table_name):
+        df.write.format("delta").mode("errorifexists").saveAsTable(table_name)
+        return
+    location = DeltaTable.forName(spark, table_name).detail().select("location").first()[0]
+    df.write.format("delta").mode("overwrite").option("overwriteSchema", "true").save(location)
+    spark.catalog.refreshTable(table_name)
+
+
 def gold_mashup_health(df, runaway_working_set_mb=6000.0):
     """Per-gateway mashup rollup: peak/avg working set, container count, and a
     runaway flag when any container's working set exceeds the threshold."""

@@ -9,7 +9,7 @@ local Spark engine (not the Spark-free mock in test_tenant_extract.py):
   2. build_silver_network_correlated-style nearest-match dedup: prove a 1-query x
      many-NIC-sample window join collapses to ONE row (U15), using real Window fns.
 
-Requires: pyspark, delta-spark, Java 17. Skips gracefully if Spark can't start.
+Requires: pyspark, delta-spark, Java 17. CI requires actual Delta execution.
 Run:  python starter/tests/test_tenant_spark.py
 """
 import os
@@ -34,8 +34,8 @@ def main():
         from pyspark.sql.window import Window
         import importlib.util
     except Exception as e:  # noqa: BLE001
-        print(f"[SKIP] PySpark unavailable: {e}")
-        return 0
+        print(f"[FAIL] PySpark unavailable: {e}")
+        return 1
 
     # Build the (possibly Delta-enabled) session FIRST, before importing the
     # tenant notebooks below -- both 00_tenant_extract.py and
@@ -70,10 +70,12 @@ def main():
             spark = configure_spark_with_delta_pip(delta_builder).getOrCreate()
             _have_delta = True
         except Exception:  # noqa: BLE001
+            if os.environ.get("CI", "").lower() == "true":
+                raise
             spark = builder.getOrCreate()
     except Exception as e:  # noqa: BLE001
-        print(f"[SKIP] Spark session could not start: {e}")
-        return 0
+        print(f"[FAIL] Spark session could not start: {e}")
+        return 1
     spark.sparkContext.setLogLevel("ERROR")
 
     # Load the tenant transform module (pure-Python fns are Spark-independent, but

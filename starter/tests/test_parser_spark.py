@@ -6,7 +6,7 @@ Exercises the REAL native-Spark bronze path (gateway_bronze_lib.read_gateway_csv
 + casts + EvaluationContext identity) against synthetic gateway logs — the exact
 code the Fabric notebook runs. Complements the portable Spark-free test_parser.py.
 
-Requires: pyspark, delta-spark, Java. Skips gracefully if Spark can't start.
+Requires: pyspark, delta-spark, Java. Missing prerequisites fail the check.
 Run:  python test_parser_spark.py
 """
 import os, sys, glob
@@ -28,7 +28,7 @@ def main():
         from pyspark.sql import functions as F
         import gateway_bronze_lib as lib
     except Exception as e:
-        print(f"[SKIP] PySpark/lib unavailable: {e}"); return 0
+        print(f"[FAIL] PySpark/lib unavailable: {e}"); return 1
 
     spark = (SparkSession.builder
              .master("local[2]").appName("gw-bronze-test")

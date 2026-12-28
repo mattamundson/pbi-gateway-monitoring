@@ -461,13 +461,14 @@ def ingest_gateway_logs_via_lib():
                 groups.setdefault(header, []).append(file.path)
         for header, paths in groups.items():
             normalized = {contract[c][0] if c in contract else c: None for c in header}
+            # A header is a schema observation even when no query rows arrived.
+            _emit_schema_warnings([normalized], contract, log_type)
             if log_type == "QueryExecution":
                 frame = cast_query_execution(read_gateway_csv(spark, paths, rename_map=QUERY_EXECUTION_RENAME))
             else:
                 frame = add_artifact_identity(read_gateway_csv(spark, paths))
             if frame.isEmpty():
                 continue
-            _emit_schema_warnings([normalized], contract, log_type)
             if timestamp in frame.columns:
                 frame = frame.withColumn(timestamp, F.to_timestamp(timestamp))
                 frame = add_partition_date(frame, timestamp)

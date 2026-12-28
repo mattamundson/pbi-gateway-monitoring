@@ -10,6 +10,7 @@ on:
     paths:
       - 'starter/**'
       - 'requirements-dev.txt'
+      - '.github/workflows/tests.yml'
   workflow_dispatch:
 
 jobs:
@@ -27,6 +28,9 @@ jobs:
 
       - name: Generate synthetic gateway logs
         run: python starter/tests/generate_synthetic_logs.py
+
+      - name: Required Spark checks fail closed when runtime prerequisites are missing
+        run: python starter/tests/test_required_checks.py
 
       - name: Run Tier 1 parser test (pure-Python, no Spark)
         run: python starter/tests/test_parser.py
@@ -122,6 +126,23 @@ jobs:
         env:
           JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
         run: python starter/tests/test_medallion_spark.py
+
+      - name: Run mandatory Delta correctness regressions
+        env:
+          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
+          GATEWAYMON_REGRESSION_FORMAT: delta
+        run: python starter/tests/test_gateway_regressions.py
+
+      - name: Run correctness regressions on local Parquet compatibility path
+        env:
+          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
+          GATEWAYMON_REGRESSION_FORMAT: parquet
+        run: python starter/tests/test_gateway_regressions.py
+
+      - name: Exercise tenant extraction and transformation through registered Delta tables
+        env:
+          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
+        run: python starter/tests/test_tenant_delta_chain.py
 
       # Tier 3 — the flagship identity-join match-rate simulation. Asserts the
       # simulated RequestId->OperationId match rate stays inside [0.70, 0.95]

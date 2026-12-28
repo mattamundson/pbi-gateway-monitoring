@@ -206,11 +206,19 @@ def _write_bronze_json(records: list[dict], table: str) -> int:
     }
     stamped = [{**r, **provenance} for r in records]
     if _SPARK and not os.getenv("FORCE_JSON_LANDING"):
-        if not stamped:
-            print(f"[bronze] {table}: 0 records, skipping Delta write")
-            return 0
-        df = spark.createDataFrame([json.loads(json.dumps(r, default=str)) for r in stamped])
-        (df.write.format("delta").mode("overwrite").option("mergeSchema", "true").saveAsTable(table))
+        from gateway_bronze_lib import write_registered_delta_snapshot
+        if stamped:
+            # Infer nested JSON structs/arrays from JSON itself. createDataFrame
+            # on mixed Python dictionaries can infer maps and lose nested shape.
+            df = spark.read.json(spark.sparkContext.parallelize(
+                [json.dumps(r, default=str) for r in stamped]))
+        else:
+            # A successful empty extraction is an authoritative empty snapshot,
+            # not permission to expose yesterday's nonempty table.
+            schema = (spark.table(table).schema if spark.catalog.tableExists(table)
+                      else "_ingested_at_utc string, _collector string, _collector_version string, _mock boolean")
+            df = spark.createDataFrame([], schema)
+        write_registered_delta_snapshot(spark, df, table)
         print(f"[bronze] {table}: wrote {len(stamped)} rows (delta)")
         return len(stamped)
     # off-cluster JSON landing (MOCK/CI)

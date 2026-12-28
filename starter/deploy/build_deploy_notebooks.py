@@ -48,10 +48,11 @@ CONFIG_CELL = '''\
 # (a) CONFIG + CHAIN HELPER  |  Label: [NET-NEW]
 # [Unverified — not executed in live Fabric]
 # =============================================================================
-import os, json, importlib.util
+import os, json, importlib.util, sys
 
 CONFIG_PATH = os.getenv("CONFIG_PATH", "../config/config.json")
 NB_DIR = os.getenv("NB_DIR", "../notebooks")
+sys.path.insert(0, os.path.abspath(NB_DIR))
 
 def load_config():
     if os.path.exists(CONFIG_PATH):

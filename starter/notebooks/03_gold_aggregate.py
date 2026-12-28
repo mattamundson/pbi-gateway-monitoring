@@ -197,7 +197,7 @@ def build_gold_gateway_health(as_of=None):
 # Per-datasource hourly aggregates for the Query Saturation report page
 # ─────────────────────────────────────────────────────────────────────────────
 def build_gold_query_windows(as_of=None):
-    """Reconcile completed event-time windows from the retained Silver query snapshot."""
+    """Reconcile completed windows through the cutoff; preserve newer windows on replay."""
     queries = read_silver("silver_query_execution")
     if queries is None:
         return
@@ -215,7 +215,19 @@ def build_gold_query_windows(as_of=None):
     )
     name = "gold_gateway_query_windows"
     if _TABLE_FORMAT != "delta":
-        write_gold(windows, name)
+        existing = read_silver(name)
+        if existing is None:
+            write_gold(windows, name)
+        else:
+            # Keep the same reconciliation boundary as Delta. Materialize the
+            # combined rows before replacing their Parquet source path.
+            snapshot = windows.unionByName(
+                existing.filter(F.col("window_end_utc") > cutoff)
+            ).localCheckpoint(eager=True)
+            try:
+                write_gold(snapshot, name)
+            finally:
+                snapshot.unpersist()
         return
     path = f"{GOLD_PATH}/{name}"
     windows.limit(0).write.format("delta").mode("ignore").save(path)
@@ -224,7 +236,9 @@ def build_gold_query_windows(as_of=None):
     unchanged = " AND ".join(f"(t.{c} <=> s.{c})" for c in windows.columns if c not in keys)
     (DeltaTable.forPath(spark, path).alias("t").merge(windows.alias("s"), match)
      .whenMatchedUpdateAll(condition=f"NOT ({unchanged})")
-     .whenNotMatchedInsertAll().whenNotMatchedBySourceDelete().execute())
+     .whenNotMatchedInsertAll()
+     .whenNotMatchedBySourceDelete(condition=F.col("t.window_end_utc") <= cutoff)
+     .execute())
 
 
 def build_gold_query_performance():

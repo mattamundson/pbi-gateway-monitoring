@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Exercise the production tenant Delta I/O path with mock API responses.
+
+No Fabric workspace, real tenant credentials or live network API calls.
+A real Delta runtime is required; missing prerequisites fail this test.
+"""
+import importlib.util
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+NOTEBOOKS = Path(__file__).resolve().parent.parent / "notebooks"
+sys.path.insert(0, str(NOTEBOOKS))
+os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
+os.environ.setdefault("PYSPARK_DRIVER_PYTHON", sys.executable)
+
+
+def load_notebook(filename, name):
+    spec = importlib.util.spec_from_file_location(name, NOTEBOOKS / filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class TenantDeltaChain(unittest.TestCase):
+    def test_capacity_bridge_writes_typed_delta_snapshot(self):
+        from pyspark.sql import SparkSession
+        from delta import configure_spark_with_delta_pip
+        with tempfile.TemporaryDirectory(prefix="capacity_delta_chain_") as tmp:
+            os.environ.update({"GOLD_LANDING_PATH": tmp + "/gold", "CAPACITY_BRIDGE_MODE": "mock"})
+            os.environ.pop("FORCE_JSON_LANDING", None)
+            builder = (SparkSession.builder.master("local[2]")
+                       .appName("capacity-delta-chain").config("spark.ui.enabled", "false")
+                       .config("spark.sql.session.timeZone", "UTC")
+                       .config("spark.sql.shuffle.partitions", "2")
+                       .config("spark.databricks.delta.snapshotPartitions", "2")
+                       .config("spark.sql.warehouse.dir", tmp + "/warehouse")
+                       .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
+                       .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog"))
+            spark = configure_spark_with_delta_pip(builder).getOrCreate()
+            spark.sparkContext.setLogLevel("ERROR")
+            try:
+                bridge = load_notebook("04_capacity_bridge.py", "regression_capacity_bridge")
+                self.assertEqual(bridge.run({}), 60)
+                self.assertEqual(spark.table("gold_capacities").count(), 60)
+                self.assertEqual(dict(spark.table("gold_capacities").dtypes)["_partition_date"], "date")
+                bridge._write_gold([])
+                self.assertEqual(spark.table("gold_capacities").count(), 0)
+            finally:
+                spark.stop()
+
+    def test_mock_api_payload_flows_through_real_delta_tables_and_empty_snapshot(self):
+        from pyspark.sql import SparkSession
+        from delta import configure_spark_with_delta_pip
+        with tempfile.TemporaryDirectory(prefix="tenant_delta_chain_") as tmp:
+            os.environ.update({"TENANT_EXTRACT_MOCK": "1", "BRONZE_LANDING_PATH": tmp + "/bronze",
+                               "GOLD_LANDING_PATH": tmp + "/gold", "CAPACITY_BRIDGE_MODE": "mock"})
+            os.environ.pop("FORCE_JSON_LANDING", None)
+            builder = (SparkSession.builder.master("local[2]")
+                       .appName("tenant-delta-chain").config("spark.ui.enabled", "false")
+                       .config("spark.sql.session.timeZone", "UTC")
+                       .config("spark.sql.shuffle.partitions", "2")
+                       .config("spark.databricks.delta.snapshotPartitions", "2")
+                       .config("spark.sql.warehouse.dir", tmp + "/warehouse")
+                       .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
+                       .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog"))
+            spark = configure_spark_with_delta_pip(builder).getOrCreate()
+            spark.sparkContext.setLogLevel("ERROR")
+            try:
+                extract = load_notebook("00_tenant_extract.py", "regression_tenant_extract")
+                transforms = load_notebook("01a_tenant_silver_gold.py", "regression_tenant_transforms")
+                bronze_counts = extract.run({})
+                self.assertEqual(bronze_counts, {"bronze_scanner_result": 1,
+                                                 "bronze_activity_events": 24,
+                                                 "bronze_refreshables": 6})
+                self.assertEqual(transforms.run(), {"gold_inventory": 4, "gold_activities": 24,
+                                                     "gold_refreshables": 6})
+                self.assertEqual(spark.table("gold_inventory").count(), 4)
+                self.assertEqual(spark.table("gold_activities").count(), 24)
+                self.assertEqual(spark.table("gold_refreshables").count(), 6)
+                self.assertEqual(dict(spark.table("gold_activities").dtypes)["ActivityDate"], "timestamp")
+                self.assertEqual(dict(spark.table("gold_refreshables").dtypes)["RefreshDate"], "timestamp")
+                row = spark.table("gold_inventory").where("ItemId = 'rp-1'").collect()[0]
+                self.assertEqual((row.ItemName, row.WorkspaceId, row.CapacityId),
+                                 ("Exec Dashboard", "ws-001", "cap-eastus"))
+                # An authoritative empty extraction replaces its previous snapshot;
+                # a stale nonempty Delta table is not a correct empty result.
+                extract._write_bronze_json([], "bronze_activity_events")
+                counts = transforms.run()
+                self.assertEqual(counts["gold_activities"], 0)
+                self.assertEqual(spark.table("bronze_activity_events").count(), 0)
+                self.assertEqual(spark.table("gold_activities").count(), 0)
+                self.assertEqual(dict(spark.table("gold_activities").dtypes)["ActivityDate"], "timestamp")
+            finally:
+                spark.stop()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
