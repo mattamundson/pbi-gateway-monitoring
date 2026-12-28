@@ -23,7 +23,7 @@ Trace one record: the [input fixture](starter/notebooks/00_tenant_extract.py) ne
 
 For the gateway-log pipeline, follow the [silver correlation code](starter/notebooks/02_silver_correlate.py) into the [gold transforms](starter/notebooks/03_gold_aggregate.py). The [Spark integration test](starter/tests/test_medallion_spark.py) runs those transforms on local fixtures. [GitHub Actions](https://github.com/mattamundson/pbi-gateway-monitoring/actions/workflows/tests.yml) records the test runs. [Tenant findings](LIVE-TENANT-FINDINGS.md) describe the separately observed live behavior and remaining validation.
 
-**What the engineering test checks.** The [Spark fixture](starter/tests/test_medallion_spark.py) follows a gateway version change through two writes and a replay, checks the error-rate alert at and above 25%, and ingests two CSVs with different column orders. Run it with Python, the packages in `requirements-dev.txt`, and JDK 17. The test uses temporary Parquet tables. The [collector integration under review](https://github.com/mattamundson/pbi-gateway-monitoring/pull/12) adds Windows collector checks and a missing-host example. The report reads one current row per gateway from `gold_dim_gateway_current`. Full version history stays in `gold_dim_gateway`. The error-rate rule reads completed five-minute UTC intervals keyed by gateway and window start. Gold recomputes the intervals from retained Silver data to include delayed arrivals. Delta updates changed intervals on replay. Mashup memory alerts use the latest observed process snapshot per host within 15 minutes (configurable with `GATEWAYMON_MASHUP_MAX_AGE_MINUTES`).
+**What the engineering test checks.** The [Spark fixture](starter/tests/test_medallion_spark.py) follows a gateway version change through two writes and a replay, checks the error-rate alert at and above 25%, and ingests two CSVs with different column orders. Run it with Python, the packages in `requirements-dev.txt`, and JDK 17. The test uses temporary Parquet tables. The [collector suites](starter/tests/collectors/) exercise mocked collection logic; complete Windows runner verification remains a gate. The report reads one current row per gateway from `gold_dim_gateway_current`. Full version history stays in `gold_dim_gateway`. The error-rate rule reads completed five-minute UTC intervals keyed by gateway and window start. Gold recomputes the intervals from retained Silver data to include delayed arrivals. Delta updates changed intervals on replay. Mashup memory alerts use the latest observed process snapshot per host within 15 minutes (configurable with `GATEWAYMON_MASHUP_MAX_AGE_MINUTES`).
 
 
 ## Architecture and engineering review
@@ -46,6 +46,22 @@ The [engineering review and runbook](docs/ENGINEERING-REVIEW.md) records data
 contracts, failure handling, repro commands, verification boundaries, and open
 collector/deployment gates. The [test catalog](starter/tests/README.md) explains
 the verification tiers. Do not interpret simulated match rates as tenant metrics.
+
+**Collection health.** Each collector publishes a health sidecar. The
+`bronze_collector_health` snapshot distinguishes recent OK and DEGRADED runs
+from MISSING expected collectors; a failed datasource probe is not classified
+as credential drift. Set `GATEWAYMON_EXPECTED_HOSTS` (comma-separated host names),
+`GATEWAYMON_COLLECTOR_MAX_AGE_MINUTES` (default 60), and
+`GATEWAYMON_CLOCK_SKEW_MINUTES` (default 2). Without a configured host roster,
+a completely unobserved host cannot be detected. Inventory observations record
+valid zero-node snapshots instead of fabricating null node rows. Incomplete or
+disabled enumeration has an unknown (null) count; empty measurement payloads do
+not generate fictional detail rows. The default roster expects every collector
+on every configured host.
+
+See the [repository-contained implementation backlog](docs/TASKLIST.md) and
+[roadmap scope](docs/IMPLEMENTATION-ROADMAP.md); roadmap entries are not claims
+of production readiness.
 
 
 

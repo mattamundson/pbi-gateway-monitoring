@@ -7,7 +7,9 @@
     "gold_dim_gateway": "03_gold_aggregate.py:build_gold_dim_gateway",
     "gold_mashup_health": "gateway_bronze_lib.py:gold_mashup_health",
     "bronze_disk_spool": "01_bronze_ingest.py:ingest_disk_spool",
-    "bronze_gateway_datasources": "01_bronze_ingest.py:ingest_gateway_datasources"
+    "bronze_gateway_datasources": "01_bronze_ingest.py:ingest_gateway_datasources",
+    "bronze_inventory_observations": "01_bronze_ingest.py:ingest_gateway_inventory",
+    "bronze_collector_health": "01_bronze_ingest.py:ingest_collector_health"
   },
   "_materialization_note": "A table listed with \"materialized\": false is referenced by a rule or query but is NOT produced by any scheduled job in this repo. A rule pointing at one can never fire. See roadmap T42.",
   "tables": {
@@ -21,7 +23,10 @@
         "GatewayNodeName": "string",
         "status_current": {
           "type": "string",
-          "vocabulary": ["Live", "Offline"],
+          "vocabulary": [
+            "Live",
+            "Offline"
+          ],
           "note": "Node member status from Get-GatewayInventory.ps1:164. NOT the same vocabulary as datasource Status."
         },
         "Version": "string",
@@ -62,7 +67,10 @@
         "hour_utc": "timestamp",
         "query_count": "long",
         "error_count": "long",
-        "error_rate_pct": {"type": "double", "scale": "percent-0-100"},
+        "error_rate_pct": {
+          "type": "double",
+          "scale": "percent-0-100"
+        },
         "duration_avg_ms": "double",
         "duration_p95_ms": "double",
         "duration_max_ms": "double",
@@ -71,7 +79,10 @@
         "data_reading_ms_avg": "double",
         "disk_read_bps_avg": "double",
         "disk_write_bps_avg": "double",
-        "spooled_pct": {"type": "double", "scale": "percent-0-100"},
+        "spooled_pct": {
+          "type": "double",
+          "scale": "percent-0-100"
+        },
         "_partition_date": "date"
       }
     },
@@ -90,7 +101,13 @@
         "queries_per_node_cv": "double",
         "load_skew_classification": {
           "type": "string",
-          "vocabulary": ["SINGLE_NODE_OR_NO_DATA", "SEVERELY_SKEWED", "MODERATELY_SKEWED", "SLIGHTLY_SKEWED", "BALANCED"]
+          "vocabulary": [
+            "SINGLE_NODE_OR_NO_DATA",
+            "SEVERELY_SKEWED",
+            "MODERATELY_SKEWED",
+            "SLIGHTLY_SKEWED",
+            "BALANCED"
+          ]
         },
         "hottest_node_id": "string",
         "hottest_node_queries": "long",
@@ -137,7 +154,13 @@
         "GatewayClusterName": "string",
         "GatewayNodeName": "string",
         "Version": "string",
-        "Status": {"type": "string", "vocabulary": ["Live", "Offline"]},
+        "Status": {
+          "type": "string",
+          "vocabulary": [
+            "Live",
+            "Offline"
+          ]
+        },
         "DatasourceCount": "long",
         "valid_from": "timestamp",
         "valid_to": "timestamp",
@@ -168,7 +191,10 @@
         "SpoolDriveLetter": "string",
         "FreeSpaceBytes": "long",
         "TotalSpaceBytes": "long",
-        "FreeSpacePct": {"type": "double", "scale": "percent-0-100"},
+        "FreeSpacePct": {
+          "type": "double",
+          "scale": "percent-0-100"
+        },
         "SpoolDirSizeBytes": "long",
         "AlertLevel": "string",
         "AlertMessage": "string",
@@ -189,16 +215,29 @@
         "ConnectionDetails": "string",
         "Status": {
           "type": "string",
-          "vocabulary": ["Live", "Unknown", "Error"],
-          "note": "Datasource status from Get-GatewayInventory.ps1:199-200. 'Online' is NOT a member of this vocabulary."
+          "vocabulary": [
+            "Live",
+            "Unknown",
+            "Error",
+            "ProbeFailed"
+          ],
+          "note": "Measured status from Get-GatewayInventory; use StatusSource to distinguish failed or absent probes."
         },
         "LastUpdated": "string",
-        "_partition_date": "date"
+        "_partition_date": "date",
+        "StatusSource": {
+          "type": "string",
+          "vocabulary": [
+            "probe",
+            "probe-failed",
+            "not-probed"
+          ]
+        }
       }
     },
     "bronze_schema_warnings": {
       "materialized": true,
-      "grain": "one row per ingest run per log_type that drifted",
+      "grain": "one first observation per distinct log type, severity and missing/added column shape",
       "note": "Pain point #4 signal -- a gateway upgrade silently renaming or dropping a log column. Written by 01_bronze_ingest.py:_emit_schema_warnings. Rows appear ONLY when drift is detected, so any row is actionable.",
       "columns": {
         "run_id": "string",
@@ -206,7 +245,11 @@
         "log_type": "string",
         "severity": {
           "type": "string",
-          "vocabulary": ["added", "missing", "both"],
+          "vocabulary": [
+            "added",
+            "missing",
+            "both"
+          ],
           "note": "'none' is never persisted -- a clean schema writes no row. 'missing'/'both' are breaking; 'added' is forward-compatible."
         },
         "missing_columns": "string",
@@ -228,6 +271,43 @@
         "min_forecast_free_gb": "double",
         "forecast_horizon_minutes": "long",
         "_computed_at_utc": "timestamp"
+      }
+    },
+    "bronze_inventory_observations": {
+      "materialized": true,
+      "grain": "one observation per staged inventory file version",
+      "columns": {
+        "_landing_file": "string",
+        "_landing_file_id": "string",
+        "CollectedAtUTC": "timestamp",
+        "inventory_count": "int",
+        "datasource_count": "int",
+        "_partition_date": "date",
+        "inventory_complete": "boolean",
+        "datasource_enumeration_complete": "boolean"
+      }
+    },
+    "bronze_collector_health": {
+      "materialized": true,
+      "grain": "one latest assessment per known host and expected collector",
+      "columns": {
+        "GatewayHostName": "string",
+        "CollectorName": "string",
+        "CollectedAtUtc": "timestamp",
+        "Status": {
+          "type": "string",
+          "vocabulary": [
+            "OK",
+            "DEGRADED",
+            "MISSING"
+          ]
+        },
+        "ErrorCount": "int",
+        "CollectionErrors": "array<string>",
+        "RecordCount": "long",
+        "SchemaVersion": "int",
+        "ClockSkewExceeded": "boolean",
+        "CheckedAtUTC": "timestamp"
       }
     }
   }

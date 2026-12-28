@@ -9,16 +9,19 @@
   ASCII-only (PS 5.1 safe).
 
   Usage:
-    pwsh -File starter/deploy/run-tenant-doctor.ps1
+    pwsh -File starter/deploy/run-tenant-doctor.ps1 -VaultName YOUR_VAULT -AppId YOUR_APP_ID -TenantId YOUR_TENANT_ID
 #>
 [CmdletBinding()]
 param(
-    [string] $VaultName = 'kv-gwmon-01',
+    [string] $VaultName = $env:GATEWAYMON_KEY_VAULT,
     [string] $SecretName = 'gwmon-admin-api-secret',
-    [string] $AppId = '531bd06b-3e5a-4df6-9e09-0c00c12e7adb',
-    [string] $TenantId = '16f93f41-0c3b-4163-b362-5e18cfac6898'
+    [string] $AppId = $env:AZURE_CLIENT_ID,
+    [string] $TenantId = $env:AZURE_TENANT_ID
 )
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($VaultName) -or [string]::IsNullOrWhiteSpace($AppId) -or [string]::IsNullOrWhiteSpace($TenantId)) {
+    throw "Specify -VaultName, -AppId and -TenantId (or the corresponding environment variables) before any tenant access."
+}
 
 $az = (Get-Command az -ErrorAction SilentlyContinue).Source
 if (-not $az) {
@@ -38,9 +41,13 @@ if ($py -eq 'py') { $pyArgs = @('-3') }
 $doctor = Join-Path $PSScriptRoot '..\notebooks\tenant_doctor.py'
 if (-not (Test-Path $doctor)) { throw "tenant_doctor.py not found at $doctor" }
 
+# Require the explicitly chosen tenant to match the active Azure CLI context.
+$account = & $az account show --query tenantId -o tsv 2>$null
+if ($LASTEXITCODE -ne 0 -or $account -ne $TenantId) { throw "Azure CLI context does not match the requested tenant." }
+
 # Fetch the secret (value captured, never printed).
 $secret = (& $az keyvault secret show --vault-name $VaultName --name $SecretName --query value -o tsv 2>$null)
-if (-not $secret) { throw "could not read secret $SecretName from vault $VaultName (check az login + access policy)." }
+if ($LASTEXITCODE -ne 0 -or -not $secret) { throw "could not read secret $SecretName from vault $VaultName (check az login + access policy)." }
 
 $env:AZURE_CLIENT_ID = $AppId
 $env:AZURE_TENANT_ID = $TenantId

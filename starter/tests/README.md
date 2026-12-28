@@ -48,13 +48,15 @@ fixture) feeds `validate_pipeline_sim.py`.
 - `test_gateway_regressions.py`: real notebooks, Delta by default; Parquet is an
   explicitly selected local compatibility lane. Tests replay retention, header-only
   drift, source-file replay, query tracking grain, artifact mapping, recovery,
-  and as-of gateway health.
+  and as-of gateway health; mixed inventory object/array shapes, empty observations,
+  inventory replay, failed-probe alert filtering, and collector freshness states.
 - `test_tenant_delta_chain.py`: mock API payloads through actual registered Delta
   Bronze and Gold tables, including empty snapshots.
 - `test_tenant_api_contracts.py`: offline fake-HTTP boundaries for full workspace
   inventory, failed scans, pagination, and enabled/missing input semantics.
 - `test_health_alert_contract.py`: SQL-like offline/stale alert predicate on
   independent fixtures (not an integration test of Fabric Activator).
+- `test_tasklist.py`: reproducible task list, stale output, missing/invalid ledger failure.
 - `test_required_checks.py`: negative controls: missing runtime prerequisites
   must fail the required test scripts.
 
@@ -66,6 +68,8 @@ python starter/tests/generate_synthetic_logs.py
 python starter/tests/test_tenant_api_contracts.py
 python starter/tests/test_health_alert_contract.py
 python starter/tests/test_required_checks.py
+python scripts/render_tasklist.py --check
+python starter/tests/test_tasklist.py
 python starter/tests/test_gateway_regressions.py
 GATEWAYMON_REGRESSION_FORMAT=parquet python starter/tests/test_gateway_regressions.py
 python starter/tests/test_tenant_delta_chain.py
@@ -73,6 +77,42 @@ python starter/tests/test_tenant_delta_chain.py
 
 The Delta tests need Maven access on first run (or a populated Ivy cache).
 The GitHub Actions workflow is the canonical list of all local-equivalent tests.
+
+
+## Windows collectors (Pester 6)
+
+The [Windows job](../../.github/workflows/tests.yml) runs eight collector suites.
+On a clean Windows machine with PowerShell 7, install Pester 6.0.0, DataGateway
+and MicrosoftPowerBIMgmt from PowerShell Gallery, then run the job's Pester
+configuration. The tests use temporary files and mocked service calls; do not
+register a gateway or sign in to a tenant. The job fails on no discovered or
+executed tests, failed/incomplete results, or a required suite without any pass.
+A denied gateway config read is a deterministic mocked fixture even when no
+gateway is installed; zero skipped tests are accepted in the hosted job. Live
+service path discovery remains a separate acceptance requirement.
+
+Local Linux PowerShell can validate transferable logic and parse every script,
+but cannot prove Windows drive, CIM, performance-counter or service behavior.
+An isolated audit ran gateway-log, gateway-version and mashup Pester tests
+(27 passes); four more suites used fail-closed stand-ins for unavailable command
+names (38 passes). The disk-spool suite passed 22 tests with a synthetic drive
+qualifier and mocked CIM; all eight suites had 87 passes, zero failures/skips
+in these local lanes. That is not a substitute for the hosted Windows job or a
+real Windows gateway pilot.
+
+To reproduce the local lanes with PowerShell 7.6.9 and Pester 6.0.0 installed,
+run these from the repository root in separate Linux PowerShell processes:
+
+```bash
+pwsh -NoProfile -File starter/tests/portable/Run-CoreCollectors.ps1
+pwsh -NoProfile -File starter/tests/portable/Run-MockedWindowsCommands.ps1
+pwsh -NoProfile -File starter/tests/portable/Run-MockedDiskSpool.ps1
+```
+
+The portable adapters only supply test-only command names and a synthetic drive.
+Any unmocked Windows/tenant command throws; they intentionally do not start a
+live gateway, send network probes, or authenticate. These are supplemental lanes,
+not replacements for the Windows job.
 
 
 ## Run

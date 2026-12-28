@@ -31,17 +31,17 @@ An MVP exists when **all** of the following are true:
 
 ## M1 — Live-tenant validation (CRITICAL PATH) 🟠→🟢
 - [x] **F2 capacity + SPN already provisioned once** (2026-07-06, recorded in a since-orphaned
-      branch, reconciled into `docs/PHASE1-TENANT-ENABLEMENT.md`): capacity `gwmoncap01` (F2,
-      centralus) assigned to workspace `Gateway-Pilot`; Workspace Monitoring/Eventhouse enabled
-      on it (cleared the trial-capacity block); SPN `gwmon-admin-reader` registered with
-      `Tenant.Read.All` + admin consent + security group `gwmon-admin-api-sps`; secret in Key
-      Vault `kv-gwmon-01`. **Status as of this reconciliation (2026-07-21) is unconfirmed — Amo
+      branch, reconciled into `docs/PHASE1-TENANT-ENABLEMENT.md`): capacity `YOUR_CAPACITY` (F2,
+      centralus) assigned to workspace `YOUR_WORKSPACE`; Workspace Monitoring/Eventhouse enabled
+      on it (cleared the trial-capacity block); SPN `YOUR_SERVICE_PRINCIPAL` registered with
+      `Tenant.Read.All` + admin consent + security group `YOUR_SECURITY_GROUP`; secret in Key
+      Vault `YOUR_VAULT`. **Status as of this reconciliation (2026-07-21) is unconfirmed — Amo
       is re-checking directly in Azure/Fabric whether the capacity is still provisioned or was
       paused/deleted; treat as unknown-current-state, not confirmed-live, until that check lands.**
       Cost note: F2 PAYG bills ~$0.36/hr — pause when idle.
 - [ ] **The one remaining Phase-1 action (as of 2026-07-06, needs re-verification):** tenant
       setting *"Service principals can access read-only admin APIs"* → enable for group
-      `gwmon-admin-api-sps`. Verify with `pwsh -File starter/deploy/run-tenant-doctor.ps1` — PASS
+      `YOUR_SECURITY_GROUP`. Verify with `pwsh -File starter/deploy/run-tenant-doctor.ps1 -VaultName YOUR_VAULT -AppId YOUR_APP_ID -TenantId YOUR_TENANT_ID` — PASS
       means Phase 1 is fully clear.
 - [ ] If capacity was paused/deleted since 2026-07-06: re-provision via
       `starter/deploy/create-f2-capacity.ps1` (dry-run by default; `-Execute` to spend) instead of

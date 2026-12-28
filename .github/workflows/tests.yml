@@ -5,11 +5,17 @@ on:
     paths:
       - 'starter/**'
       - 'requirements-dev.txt'
+      - 'docs/roadmap_tasks.json'
+      - 'docs/TASKLIST.md'
+      - 'scripts/render_tasklist.py'
       - '.github/workflows/tests.yml'
   pull_request:
     paths:
       - 'starter/**'
       - 'requirements-dev.txt'
+      - 'docs/roadmap_tasks.json'
+      - 'docs/TASKLIST.md'
+      - 'scripts/render_tasklist.py'
       - '.github/workflows/tests.yml'
   workflow_dispatch:
 
@@ -25,6 +31,11 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
+      - name: Verify repository roadmap and generator (no private ledger)
+        run: |
+          python scripts/render_tasklist.py --check
+          python starter/tests/test_tasklist.py
 
       - name: Generate synthetic gateway logs
         run: python starter/tests/generate_synthetic_logs.py
@@ -159,6 +170,71 @@ jobs:
         env:
           JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
         run: python starter/tests/validate_pipeline_sim.py
+
+  collectors-pester:
+    name: Collector Pester suite (Windows)
+    # The seven collectors run on Windows gateway hosts and had ZERO test
+    # coverage AND ZERO CI until now. Run on windows-latest, not ubuntu, because
+    # they exercise Windows-only surfaces (Get-PSDrive, Split-Path -Qualifier,
+    # the Windows event log, service-account paths) -- testing them on Linux
+    # pwsh would prove the wrong thing.
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Pester 6
+        shell: pwsh
+        run: |
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module -Name Pester -RequiredVersion 6.0.0 -Force -SkipPublisherCheck -Scope CurrentUser
+
+      - name: Install collector module dependencies
+        # Get-GatewayInventory.ps1 and Collect-RefreshHistory.ps1 call real
+        # DataGateway / MicrosoftPowerBIMgmt cmdlets. Pester can only Mock a
+        # command that already resolves (confirmed empirically -- mocking a
+        # nonexistent command name throws CommandNotFoundException), so these
+        # suites need the real modules installed here even though every call
+        # they make is mocked and nothing touches a live tenant.
+        shell: pwsh
+        run: |
+          Install-Module -Name DataGateway -Force -SkipPublisherCheck -Scope CurrentUser
+          Install-Module -Name MicrosoftPowerBIMgmt -Force -SkipPublisherCheck -Scope CurrentUser
+
+      - name: Run collector Pester suites
+        shell: pwsh
+        run: |
+          Import-Module Pester -RequiredVersion 6.0.0 -Force
+          $cfg = New-PesterConfiguration
+          $cfg.Run.Path = 'starter/tests/collectors'
+          $cfg.Run.PassThru = $true
+          $cfg.Output.Verbosity = 'Detailed'
+          $cfg.TestResult.Enabled = $true
+          $cfg.TestResult.OutputPath = 'collector-pester.xml'
+          $r = Invoke-Pester -Configuration $cfg
+          # Fail the job explicitly on any failure rather than relying on the
+          # module's exit-code behaviour, which has varied across Pester versions.
+          Write-Host "Passed=$($r.PassedCount) Failed=$($r.FailedCount) Skipped=$($r.SkippedCount)"
+          if ($null -eq $r -or $r.Result -ne 'Passed' -or $r.TotalCount -eq 0 -or $r.PassedCount -eq 0 -or $r.FailedCount -gt 0 -or $r.NotRunCount -gt 0 -or $r.SkippedCount -gt 0 -or $r.InconclusiveCount -gt 0) {
+            Write-Host "::error::Collector tests failed, did not run, or returned an incomplete result."
+            exit 1
+          }
+          $requiredSuites = @('Collect-DiskSpool.Tests.ps1','Collect-EventLog.Tests.ps1','Collect-GatewayLogs.Tests.ps1','Collect-MashupProcesses.Tests.ps1','Collect-NetworkMetrics.Tests.ps1','Collect-RefreshHistory.Tests.ps1','GatewayVersion.Tests.ps1','Get-GatewayInventory.Tests.ps1')
+          foreach ($suite in $requiredSuites) {
+            $container = @($r.Containers | Where-Object { (Split-Path $_.Name -Leaf) -eq $suite })
+            if ($container.Count -ne 1 -or $container[0].PassedCount -eq 0) {
+              Write-Host "::error::Required suite $suite did not execute any passing tests."
+              exit 1
+            }
+          }
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: collector-pester-results
+          path: collector-pester.xml
+          if-no-files-found: error
 
   tenant-harness:
     name: Tenant-extract harness (mock, Spark-free)

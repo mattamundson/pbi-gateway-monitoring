@@ -29,7 +29,9 @@ param(
 $ErrorActionPreference = 'Stop'
 if (-not (Get-Command az -ErrorAction SilentlyContinue)) { throw 'az CLI not found -- install it and run az login first.' }
 
-$acct = az account show 2>$null | ConvertFrom-Json
+$accountJson = az account show 2>$null
+if ($LASTEXITCODE -ne 0) { throw "az account show failed (exit $LASTEXITCODE)" }
+$acct = $accountJson | ConvertFrom-Json
 if (-not $acct) { throw 'Not signed in. Run: az login' }
 $sub = $acct.id
 if (-not $AdminUpn) { $AdminUpn = $acct.user.name }
@@ -66,6 +68,7 @@ $tmp = Join-Path $env:TEMP "f2body_$Name.json"
 $body | Set-Content -Path $tmp -Encoding ASCII
 try {
     az rest --method put --url $url --body "@$tmp" --headers 'Content-Type=application/json' 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Capacity request failed (az exit $LASTEXITCODE)" }
     Write-Output "F2 capacity '$Name' create submitted. Poll: az resource show --ids /subscriptions/$sub/resourceGroups/$ResourceGroup/providers/Microsoft.Fabric/capacities/$Name --query properties.state"
 }
 finally { Remove-Item $tmp -ErrorAction SilentlyContinue }

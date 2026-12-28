@@ -1,0 +1,418 @@
+{
+  "source": "Historical roadmap PR #7 (2026-07-21) and tasklist PR #10; reviewed 2026-12-28",
+  "phases": [
+    "Correctness blockers",
+    "Operational observability",
+    "Live pilot",
+    "Forward testing",
+    "Enterprise readiness",
+    "Report validation",
+    "Real-time detection",
+    "Prediction",
+    "Explanation",
+    "Human-approved remediation design",
+    "Release and adoption"
+  ],
+  "tasks": [
+    {
+      "id": "T1",
+      "phase": 0,
+      "title": "Build the collector → OneLake transport",
+      "size": "XL",
+      "status": "live-gated",
+      "evidence": "Local collector outputs and staged-file ingestion exist; transport to OneLake not validated."
+    },
+    {
+      "id": "T2",
+      "phase": 0,
+      "title": "Convert bronze to MERGE; define and document natural keys",
+      "size": "M",
+      "status": "partial",
+      "evidence": "Immutable file-version retries tested locally; logical overlap, original-table migration and volume remain open."
+    },
+    {
+      "id": "T3",
+      "phase": 0,
+      "title": "Fix the credential-drift rule; add semantic validation so this class cannot recur",
+      "size": "S",
+      "status": "local-tested",
+      "evidence": "Rule condition validator and datasource observation regression; actual Activator delivery not verified."
+    },
+    {
+      "id": "T4",
+      "phase": 0,
+      "title": "Reconcile the alert specification into one source of truth",
+      "size": "S",
+      "status": "local-tested",
+      "evidence": "Generated rule documentation sync check."
+    },
+    {
+      "id": "T5",
+      "phase": 0,
+      "title": "Implement real SCD2 on `gold_dim_gateway`",
+      "size": "M",
+      "status": "local-tested",
+      "evidence": "Local SCD2 integration/replay test."
+    },
+    {
+      "id": "T6",
+      "phase": 0,
+      "title": "Implement the Activity-Events attribution fallback",
+      "size": "L",
+      "status": "backlog",
+      "evidence": "No completion claim; consult implementation and applicable current verification."
+    },
+    {
+      "id": "T7",
+      "phase": 0,
+      "title": "Materialize schema-drift warnings to a queryable table",
+      "size": "S",
+      "status": "local-tested",
+      "evidence": "Header-only drift persisted and replay regression."
+    },
+    {
+      "id": "T8",
+      "phase": 0,
+      "title": "Stop silently swallowing table-read failures",
+      "size": "S",
+      "status": "local-tested",
+      "evidence": "Read failure classification and missing-input checks."
+    },
+    {
+      "id": "T9",
+      "phase": 0,
+      "title": "Collapse the duplicated parsers and fix the false test coverage",
+      "size": "M",
+      "status": "partial",
+      "evidence": "Shared parser and local tests; both raw and collector-envelope paths still exist; no production parity claim."
+    },
+    {
+      "id": "T10",
+      "phase": 0,
+      "title": "Fix collector silent-failure modes and spool-path discovery",
+      "size": "M",
+      "status": "partial",
+      "evidence": "File-version checkpoint, log/version/mashup Pester, health snapshot; Windows collector gate open."
+    },
+    {
+      "id": "T11",
+      "phase": 1,
+      "title": "Pester suite for all seven collectors + bring them into CI lint scope",
+      "size": "L",
+      "status": "partial",
+      "evidence": "Pester suites and hosted Windows workflow staged; full Windows execution required."
+    },
+    {
+      "id": "T12",
+      "phase": 1,
+      "title": "Cover the fifteen untested bronze ingest functions",
+      "size": "L",
+      "status": "partial",
+      "evidence": "Local regressions cover selected Bronze contracts; not comprehensive collector coverage."
+    },
+    {
+      "id": "T13",
+      "phase": 1,
+      "title": "Pipeline run log + heartbeat + external dead-man's switch",
+      "size": "M",
+      "status": "partial",
+      "evidence": "Per-host collector status snapshot; independent dead-man and whole-pipeline operations not validated."
+    },
+    {
+      "id": "T14",
+      "phase": 1,
+      "title": "Validate the Activator rule set — schema and semantics",
+      "size": "M",
+      "status": "local-tested",
+      "evidence": "Rule schema/vocabulary validation and negative-control suite; live transitions remain unverified."
+    },
+    {
+      "id": "T15",
+      "phase": 1,
+      "title": "Validate the KQL assets",
+      "size": "M",
+      "status": "backlog",
+      "evidence": "No completion claim; consult implementation and applicable current verification."
+    },
+    {
+      "id": "T16",
+      "phase": 1,
+      "title": "Contract tests on the collector→parser boundary",
+      "size": "M",
+      "status": "partial",
+      "evidence": "Inventory and log-envelope fixtures; remaining collector contracts require Windows evidence."
+    },
+    {
+      "id": "T17",
+      "phase": 1,
+      "title": "Data-quality gates at each medallion layer",
+      "size": "L",
+      "status": "partial",
+      "evidence": "Selected grain/replay and missing-input gates; quality controls are not comprehensive."
+    },
+    {
+      "id": "T18",
+      "phase": 1,
+      "title": "Golden-snapshot and property-based regression protection",
+      "size": "M",
+      "status": "partial",
+      "evidence": "Targeted regression fixtures; golden snapshots and property-based tests are not attested."
+    },
+    {
+      "id": "T19",
+      "phase": 2,
+      "title": "Pre-pilot capacity and state audit",
+      "size": "S",
+      "status": "live-gated",
+      "evidence": "Separate authorized live acceptance required; no current claim."
+    },
+    {
+      "id": "T20",
+      "phase": 2,
+      "title": "Execute Track A — measure the flagship match rate",
+      "size": "M",
+      "status": "live-gated",
+      "evidence": "Separate authorized live acceptance required; no current claim."
+    },
+    {
+      "id": "T21",
+      "phase": 2,
+      "title": "Build the attribution-gap classification protocol",
+      "size": "M",
+      "status": "live-gated",
+      "evidence": "Separate authorized live acceptance required; no current claim."
+    },
+    {
+      "id": "T22",
+      "phase": 2,
+      "title": "Execute Track B and close the U-matrix",
+      "size": "M",
+      "status": "live-gated",
+      "evidence": "Separate authorized live acceptance required; no current claim."
+    },
+    {
+      "id": "T23",
+      "phase": 3,
+      "title": "Fault-injection harness",
+      "size": "L",
+      "status": "live-gated",
+      "evidence": "Separate authorized live acceptance required; no current claim."
+    },
+    {
+      "id": "T24",
+      "phase": 3,
+      "title": "Alert log and operator verdict intake",
+      "size": "M",
+      "status": "live-gated",
+      "evidence": "Separate authorized live acceptance required; no current claim."
+    },
+    {
+      "id": "T25",
+      "phase": 3,
+      "title": "Day-0 calibration",
+      "size": "M",
+      "status": "live-gated",
+      "evidence": "Separate authorized live acceptance required; no current claim."
+    },
+    {
+      "id": "T26",
+      "phase": 3,
+      "title": "Shadow-mode operation",
+      "size": "L",
+      "status": "live-gated",
+      "evidence": "Separate authorized live acceptance required; no current claim."
+    },
+    {
+      "id": "T27",
+      "phase": 3,
+      "title": "Precision/recall analysis and threshold tuning",
+      "size": "M",
+      "status": "live-gated",
+      "evidence": "Separate authorized live acceptance required; no current claim."
+    },
+    {
+      "id": "T28",
+      "phase": 3,
+      "title": "Canary promotion",
+      "size": "S",
+      "status": "live-gated",
+      "evidence": "Separate authorized live acceptance required; no current claim."
+    },
+    {
+      "id": "T29",
+      "phase": 4,
+      "title": "Privacy posture on the flagship feature",
+      "size": "L",
+      "status": "backlog",
+      "evidence": "No completion claim; consult implementation and applicable current verification."
+    },
+    {
+      "id": "T30",
+      "phase": 4,
+      "title": "Row-level security",
+      "size": "M",
+      "status": "backlog",
+      "evidence": "No completion claim; consult implementation and applicable current verification."
+    },
+    {
+      "id": "T31",
+      "phase": 4,
+      "title": "Fleet-shaped configuration",
+      "size": "M",
+      "status": "backlog",
+      "evidence": "No completion claim; consult implementation and applicable current verification."
+    },
+    {
+      "id": "T32",
+      "phase": 4,
+      "title": "Infrastructure as code",
+      "size": "L",
+      "status": "backlog",
+      "evidence": "No completion claim; consult implementation and applicable current verification."
+    },
+    {
+      "id": "T33",
+      "phase": 4,
+      "title": "Fleet collector deployment",
+      "size": "L",
+      "status": "backlog",
+      "evidence": "No completion claim; consult implementation and applicable current verification."
+    },
+    {
+      "id": "T34",
+      "phase": 4,
+      "title": "Versioning, migrations, and support contract",
+      "size": "M",
+      "status": "backlog",
+      "evidence": "No completion claim; consult implementation and applicable current verification."
+    },
+    {
+      "id": "T35",
+      "phase": 4,
+      "title": "Supply chain and security review pack",
+      "size": "M",
+      "status": "backlog",
+      "evidence": "No completion claim; consult implementation and applicable current verification."
+    },
+    {
+      "id": "T36",
+      "phase": 4,
+      "title": "SLOs, error budget, and runbook restructure",
+      "size": "M",
+      "status": "backlog",
+      "evidence": "No completion claim; consult implementation and applicable current verification."
+    },
+    {
+      "id": "T37",
+      "phase": 5,
+      "title": "Automate everything about the model that can be automated",
+      "size": "M",
+      "status": "backlog",
+      "evidence": "No completion claim; consult implementation and applicable current verification."
+    },
+    {
+      "id": "T38",
+      "phase": 5,
+      "title": "Report parity and trend pages",
+      "size": "L",
+      "status": "backlog",
+      "evidence": "No completion claim; consult implementation and applicable current verification."
+    },
+    {
+      "id": "T39",
+      "phase": 5,
+      "title": "Human validation gates",
+      "size": "M",
+      "status": "backlog",
+      "evidence": "No completion claim; consult implementation and applicable current verification."
+    },
+    {
+      "id": "T40",
+      "phase": 6,
+      "title": "Stream telemetry via Eventstream custom endpoint",
+      "size": "L",
+      "status": "backlog",
+      "evidence": "No completion claim; consult implementation and applicable current verification."
+    },
+    {
+      "id": "T41",
+      "phase": 6,
+      "title": "Activator rules as code",
+      "size": "M",
+      "status": "backlog",
+      "evidence": "No completion claim; consult implementation and applicable current verification."
+    },
+    {
+      "id": "T42",
+      "phase": 7,
+      "title": "Native KQL anomaly detection and forecasting, scheduled",
+      "size": "M",
+      "status": "backlog",
+      "evidence": "No completion claim; consult implementation and applicable current verification."
+    },
+    {
+      "id": "T43",
+      "phase": 7,
+      "title": "Escalate to multivariate only if the univariate approach under-detects",
+      "size": "L",
+      "status": "backlog",
+      "evidence": "No completion claim; consult implementation and applicable current verification."
+    },
+    {
+      "id": "T44",
+      "phase": 8,
+      "title": "Fabric Data Agent for root-cause explanation",
+      "size": "M",
+      "status": "backlog",
+      "evidence": "No completion claim; consult implementation and applicable current verification."
+    },
+    {
+      "id": "T45",
+      "phase": 9,
+      "title": "Decide and document the on-prem action bridge",
+      "size": "L",
+      "status": "backlog",
+      "evidence": "No completion claim; consult implementation and applicable current verification."
+    },
+    {
+      "id": "T46",
+      "phase": 9,
+      "title": "Closed-loop remediation with tiered approval",
+      "size": "L",
+      "status": "backlog",
+      "evidence": "No completion claim; consult implementation and applicable current verification."
+    },
+    {
+      "id": "T47",
+      "phase": 9,
+      "title": "Autonomy safety validation",
+      "size": "M",
+      "status": "backlog",
+      "evidence": "No completion claim; consult implementation and applicable current verification."
+    },
+    {
+      "id": "T48",
+      "phase": 10,
+      "title": "Application and security review pack",
+      "size": "M",
+      "status": "backlog",
+      "evidence": "No completion claim; consult implementation and applicable current verification."
+    },
+    {
+      "id": "T49",
+      "phase": 10,
+      "title": "v1.0.0 release",
+      "size": "S",
+      "status": "backlog",
+      "evidence": "No completion claim; consult implementation and applicable current verification."
+    },
+    {
+      "id": "T50",
+      "phase": 10,
+      "title": "Fork onboarding and the pilot-adopter program",
+      "size": "M",
+      "status": "backlog",
+      "evidence": "No completion claim; consult implementation and applicable current verification."
+    }
+  ]
+}

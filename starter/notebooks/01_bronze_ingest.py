@@ -453,13 +453,14 @@ def _with_file_provenance(frame, files):
             .join(F.broadcast(metadata), "_file_join", "left").drop("_file_join"))
 
 
-def _read_staged_json(pattern, multiline=True):
+def _read_staged_json(pattern, multiline=True, schema=None):
     files = _staged_files(pattern)
     if not files:
         return None
-    return _with_file_provenance(
-        spark.read.option("multiLine", multiline).option("mode", "FAILFAST").json([p for p, _ in files]),
-        files)
+    reader = spark.read.option("multiLine", multiline).option("mode", "FAILFAST")
+    if schema is not None:
+        reader = reader.schema(schema)
+    return _with_file_provenance(reader.json([p for p, _ in files]), files)
 
 
 def ingest_gateway_logs_via_lib():
@@ -834,7 +835,10 @@ def _emit_schema_warnings(records: list, known_cols: dict, log_type: str):
 
 def ingest_network_metrics():
     """Ingest network metrics JSON from Collect-NetworkMetrics.ps1."""
-    df = _read_staged_json(f"{LANDING_PATH}/network_metrics_*.json", multiline=True)
+    df = _read_staged_json(f"{LANDING_PATH}/network_metrics_*.json", schema=(
+        "CollectedAtUtc string, GatewayHostName string, "
+        "NicMetrics array<struct<NicName:string,BytesTotalPerSec_avg:double,CurrentBandwidthBps:double,UtilizationPct:double>>, "
+        "LatencyProbe struct<LatencyMs_avg:double,TargetHost:string>"))
     if df is None:
         return
 
@@ -844,7 +848,7 @@ def ingest_network_metrics():
             "_landing_file", "_landing_file_id",
             F.col("CollectedAtUtc").cast(TimestampType()).alias("CollectedAtUTC"),
             F.col("GatewayHostName"),
-            F.explode_outer(F.col("NicMetrics")).alias("nic"),
+            F.explode(F.col("NicMetrics")).alias("nic"),
             F.col("LatencyProbe"),
         )
         .select(
@@ -873,7 +877,9 @@ def ingest_network_metrics():
 
 def ingest_event_log():
     """Ingest Windows Event Log JSON from Collect-EventLog.ps1."""
-    df = _read_staged_json(f"{LANDING_PATH}/event_log_*.json", multiline=True)
+    df = _read_staged_json(f"{LANDING_PATH}/event_log_*.json", schema=(
+        "CollectedAtUtc string, GatewayHostName string, Events array<struct<TimeCreated:string,"
+        "EventId:int,LevelDisplayName:string,ProviderName:string,LogName:string,Message:string,EventSource:string>>"))
     if df is None:
         return
 
@@ -882,7 +888,7 @@ def ingest_event_log():
             "_landing_file", "_landing_file_id",
             F.col("CollectedAtUtc").cast(TimestampType()).alias("_ingested_at"),
             F.col("GatewayHostName"),
-            F.explode_outer(F.col("Events")).alias("evt"),
+            F.explode(F.col("Events")).alias("evt"),
         )
         .select(
             "_landing_file", "_landing_file_id",
@@ -905,7 +911,10 @@ def ingest_event_log():
 
 def ingest_disk_spool():
     """Ingest disk spool JSON from Collect-DiskSpool.ps1."""
-    df = _read_staged_json(f"{LANDING_PATH}/disk_spool_*.json", multiline=True)
+    df = _read_staged_json(f"{LANDING_PATH}/disk_spool_*.json", schema=(
+        "CollectedAtUtc string, GatewayHostName string, DiskInfo struct<DriveLetter:string,"
+        "FreeSpaceBytes:long,TotalSpaceBytes:long,FreeSpacePct:double>, SpoolDirSizeBytes long, "
+        "AlertLevel string, AlertMessage string, StreamBeforeRequestCompletes_Warning boolean"))
     if df is None:
         return
 
@@ -927,84 +936,66 @@ def ingest_disk_spool():
     )
 
 
-def ingest_gateway_inventory():
-    """Ingest gateway inventory JSON from Get-GatewayInventory.ps1."""
-    df = _read_staged_json(f"{LANDING_PATH}/gateway_inventory_*.json", multiline=True)
-    if df is None:
-        return
+_INVENTORY_TYPES = {
+    "Inventory": ("GatewayClusterId string, GatewayClusterName string, GatewayObjectId string, "
+                  "GatewayNodeName string, Status string, Version string, DatasourceCount int, ClusterScope string, "
+                  "LatestAvailableVersion string, VersionsBehind long, DaysUntilExpiry long, VersionVerdict string"),
+    "Datasources": ("GatewayClusterId string, GatewayClusterName string, DatasourceId string, DatasourceName string, "
+                    "DatasourceType string, ConnectionDetails string, Status string, LastUpdated string, StatusSource string"),
+}
 
-    df_inv = (
-        df.select(
-            "_landing_file", "_landing_file_id",
-            F.col("CollectedAtUtc").cast(TimestampType()).alias("CollectedAtUTC"),
-            F.explode_outer(F.col("Inventory")).alias("node"),
-        )
-        .select(
-            "_landing_file", "_landing_file_id",
-            "CollectedAtUTC",
-            F.col("node.GatewayClusterId"),
-            F.col("node.GatewayClusterName"),
-            F.col("node.GatewayObjectId"),
-            F.col("node.GatewayNodeName"),
-            F.col("node.Status"),
-            F.col("node.Version"),
-            F.col("node.DatasourceCount").cast("int"),
-            F.col("node.ClusterScope"),
-        )
-        .withColumn("_partition_date", F.to_date(F.col("CollectedAtUTC")))
-    )
-    _write_bronze_delta(
-        df_inv, "bronze_gateway_inventory", partition_cols=["_partition_date"]
-    )
+
+def _inventory_envelopes():
+    files = _staged_files(f"{LANDING_PATH}/gateway_inventory_*.json")
+    if not files:
+        return None
+    raw = _with_file_provenance(
+        spark.read.option("wholetext", True).text([path for path, _ in files]), files)
+    envelopes = raw.select("_landing_file", "_landing_file_id", "value",
+                           F.to_timestamp(F.get_json_object("value", "$.CollectedAtUtc")).alias("CollectedAtUTC"),
+                           F.get_json_object("value", "$.InventoryComplete").cast("boolean").alias("inventory_complete"),
+                           F.get_json_object("value", "$.DatasourceEnumerationComplete").cast("boolean").alias("datasource_enumeration_complete"))
+    for field, ddl in _INVENTORY_TYPES.items():
+        value = F.trim(F.get_json_object("value", "$." + field))
+        as_array = F.when(value.startswith("{"), F.concat(F.lit("["), value, F.lit("]"))).otherwise(value)
+        envelopes = envelopes.withColumn(field, F.from_json(as_array, f"array<struct<{ddl}>>", {"mode": "FAILFAST"}))
+        if not envelopes.where(value.isNotNull() & F.col(field).isNull()).isEmpty():
+            raise ValueError(f"Invalid inventory envelope: {field} must be an object or array")
+    return envelopes.drop("value")
+
+
+def _inventory_rows(envelopes, field):
+    key = "GatewayObjectId" if field == "Inventory" else "DatasourceId"
+    rows = envelopes.select("_landing_file", "_landing_file_id", "CollectedAtUTC", F.explode(field).alias("item")).select("_landing_file", "_landing_file_id", "CollectedAtUTC", "item.*")
+    if not rows.filter(F.col(key).isNull() | (F.length(F.trim(key)) == 0) | F.col("CollectedAtUTC").isNull()).isEmpty():
+        raise ValueError(f"Invalid {field} record: {key} and CollectedAtUtc are required")
+    return rows.withColumn("_partition_date", F.to_date("CollectedAtUTC"))
+
+
+def ingest_gateway_inventory():
+    envelopes = _inventory_envelopes()
+    if envelopes is None:
+        return
+    if not envelopes.where("Inventory IS NULL OR CollectedAtUTC IS NULL").isEmpty():
+        raise ValueError("Inventory envelope requires Inventory and CollectedAtUtc")
+    inventory = _inventory_rows(envelopes, "Inventory")
+    _inventory_rows(envelopes, "Datasources")  # validate both payload contracts before any write
+    observations = envelopes.select("_landing_file", "_landing_file_id", "CollectedAtUTC",
+        "inventory_complete", "datasource_enumeration_complete",
+        F.when(F.coalesce("inventory_complete", F.lit(True)), F.size("Inventory")).alias("inventory_count"),
+        F.when(F.col("Datasources").isNotNull() & F.coalesce("datasource_enumeration_complete", F.lit(True)),
+               F.size("Datasources")).alias("datasource_count"))
+    _write_bronze_delta(observations.withColumn("_partition_date", F.to_date("CollectedAtUTC")),
+                        "bronze_inventory_observations", ["_partition_date"])
+    _write_bronze_delta(inventory, "bronze_gateway_inventory", ["_partition_date"])
 
 
 def ingest_gateway_datasources():
-    """Ingest the per-datasource records from Get-GatewayInventory.ps1 (the
-    ``Datasources`` array) into bronze_gateway_datasources -- the credential-drift
-    signal (Pain #10).
-
-    The inventory JSON carries two arrays: ``Inventory`` (nodes, handled by
-    ingest_gateway_inventory) and ``Datasources`` (per-datasource Status/type).
-    The node path keeps only DatasourceCount; this surfaces the individual
-    datasource Status values that credential-drift alerting keys on. The array is
-    only present when the collector ran with -CheckDatasourceStatus (default on).
-    """
-    df = _read_staged_json(f"{LANDING_PATH}/gateway_inventory_*.json", multiline=True)
-    if df is None:
-        return
-
-    if "Datasources" not in df.columns:
-        print(
-            "[WARN] gateway inventory has no Datasources array "
-            "(CheckDatasourceStatus off?) -- skipping bronze_gateway_datasources"
-        )
-        return
-
-    df_ds = (
-        df.select(
-            "_landing_file", "_landing_file_id",
-            F.col("CollectedAtUtc").cast(TimestampType()).alias("CollectedAtUTC"),
-            F.explode_outer(F.col("Datasources")).alias("ds"),
-        )
-        .select(
-            "_landing_file", "_landing_file_id",
-            "CollectedAtUTC",
-            F.col("ds.GatewayClusterId"),
-            F.col("ds.GatewayClusterName"),
-            F.col("ds.DatasourceId"),
-            F.col("ds.DatasourceName"),
-            F.col("ds.DatasourceType"),
-            F.col("ds.ConnectionDetails"),  # JSON string (ConvertTo-Json -Compress)
-            F.col("ds.Status"),  # Live / Unknown / Error -- drives cred-drift alert
-            F.col("ds.LastUpdated"),
-        )
-        # explode_outer emits a null ds for inventories with an empty array; drop them
-        .filter(F.col("DatasourceId").isNotNull())
-        .withColumn("_partition_date", F.to_date(F.col("CollectedAtUTC")))
-    )
-    _write_bronze_delta(
-        df_ds, "bronze_gateway_datasources", partition_cols=["_partition_date"]
-    )
+    envelopes = _inventory_envelopes()
+    if envelopes is not None:
+        if not envelopes.where("Inventory IS NULL OR CollectedAtUTC IS NULL").isEmpty():
+            raise ValueError("Inventory envelope requires Inventory and CollectedAtUtc")
+        _write_bronze_delta(_inventory_rows(envelopes, "Datasources"), "bronze_gateway_datasources", ["_partition_date"])
 
 
 def ingest_refresh_history():
@@ -1015,7 +1006,10 @@ def ingest_refresh_history():
     silver triage falls back to gateway-log + event-log only and cannot reconcile
     against the refresh error the operator actually sees.
     """
-    df = _read_staged_json(f"{LANDING_PATH}/refresh_history_*.json", multiline=True)
+    df = _read_staged_json(f"{LANDING_PATH}/refresh_history_*.json", schema=(
+        "CollectedAtUtc string, RefreshRecords array<struct<RequestId:string,DatasetId:string,"
+        "DatasetName:string,WorkspaceId:string,RefreshType:string,Status:string,StartTime:string,"
+        "EndTime:string,ServiceExceptionJson:string>>"))
     if df is None:
         return
 
@@ -1023,7 +1017,7 @@ def ingest_refresh_history():
         df.select(
             "_landing_file", "_landing_file_id",
             F.col("CollectedAtUtc").cast(TimestampType()).alias("_ingested_at"),
-            F.explode_outer(F.col("RefreshRecords")).alias("r"),
+            F.explode(F.col("RefreshRecords")).alias("r"),
         )
         .select(
             "_landing_file", "_landing_file_id",
@@ -1057,7 +1051,10 @@ def ingest_mashup_processes():
     does NOT explode. Column casts mirror gateway_bronze_lib.read_mashup_processes
     (the tested reference exercised by run_local_smoke STEP 6).
     """
-    df = _read_staged_json(f"{LANDING_PATH}/MashupProcesses_*.json", multiline=False)
+    df = _read_staged_json(f"{LANDING_PATH}/MashupProcesses_*.json", multiline=False, schema=(
+        "CollectedAtUtc string, GatewayObjectId string, HostName string, ProcessId long, "
+        "ProcessName string, IsMashupContainer boolean, WorkingSetMB double, PrivateBytesMB double, "
+        "CpuPercent double, ThreadCount int, HandleCount int, StartTimeUtc string, LogicalCores int"))
     if df is None:
         return
 
@@ -1078,6 +1075,100 @@ def ingest_mashup_processes():
     ).withColumn("_partition_date", F.to_date(F.col("CollectedAtUTC")))
     _write_bronze_delta(
         df_mashup, "bronze_mashup_processes", partition_cols=["_partition_date"]
+    )
+
+
+# ── COLLECTOR SELF-HEALTH ────────────────────────────────────────────────────
+# Roster of every collector that lands a JSON file, its landing glob, and whether
+# it emits a CollectionErrors array. This is the SSOT for "which collectors are
+# supposed to be running" -- a collector that stops producing files entirely is
+# invisible in its own table (no rows) and can only be caught by comparing against
+# an expected roster. Absence of evidence is the failure mode that matters most:
+# a gateway host whose scheduled task died looks exactly like a quiet gateway.
+COLLECTOR_ROSTER = [
+    "Collect-GatewayLogs",
+    "Collect-NetworkMetrics",
+    "Collect-EventLog",
+    "Collect-DiskSpool",
+    "Get-GatewayInventory",
+    "Collect-RefreshHistory",
+    "Collect-MashupProcesses",
+]
+
+
+HEALTH_SCHEMA = (
+    "GatewayHostName string, CollectorName string, CollectedAtUtc timestamp, "
+    "Status string, ErrorCount int, CollectionErrors array<string>, RecordCount long, SchemaVersion int"
+)
+
+
+def collector_health_snapshot(sidecars, expected_hosts, as_of, max_age_minutes, clock_skew_minutes=2):
+    """Return the latest status for each expected host and collector at a fixed instant."""
+    from datetime import timedelta
+    from pyspark.sql.window import Window
+
+    if max_age_minutes < 1:
+        raise ValueError("Collector freshness must be at least one minute")
+    if clock_skew_minutes < 0:
+        raise ValueError("Clock skew tolerance cannot be negative")
+    cutoff = F.lit(as_of - timedelta(minutes=max_age_minutes))
+    future = F.col("CollectedAtUtc") > F.lit(as_of + timedelta(minutes=clock_skew_minutes))
+    invalid = sidecars.where(
+        F.col("GatewayHostName").isNull() | (F.length(F.trim("GatewayHostName")) == 0)
+        | F.col("CollectorName").isNull() | ~F.col("CollectorName").isin(COLLECTOR_ROSTER)
+        | F.col("CollectedAtUtc").isNull() | F.col("ErrorCount").isNull() | (F.col("ErrorCount") < 0)
+        | (F.col("RecordCount").isNotNull() & (F.col("RecordCount") < 0))
+        | (F.col("ErrorCount") != F.when(F.col("CollectionErrors").isNull(), F.lit(0)).otherwise(F.size("CollectionErrors")))
+        | F.col("Status").isNull() | ~F.col("Status").isin("OK", "DEGRADED")
+        | F.col("SchemaVersion").isNull() | (F.col("SchemaVersion") != 1)
+    )
+    if not invalid.isEmpty():
+        raise ValueError("Invalid collector health sidecar; required host, collector, time, status, error count or version")
+    observed = sidecars.withColumn("GatewayHostName", F.lower(F.trim("GatewayHostName"))).filter(
+        F.length("GatewayHostName") > 0
+    )
+    configured = spark.createDataFrame([(h.strip().lower(),) for h in expected_hosts if h.strip()],
+                                       "GatewayHostName string")
+    hosts = configured.unionByName(observed.select("GatewayHostName")).distinct()
+    roster = spark.createDataFrame([(name,) for name in COLLECTOR_ROSTER], "CollectorName string")
+    keys = ["GatewayHostName", "CollectorName"]
+    # A simultaneous failure wins over success, regardless of file read order.
+    observed = observed.withColumn("Status", F.when(
+        (~future) & (F.col("Status") == "OK") & (F.col("ErrorCount") == 0), "OK"
+    ).otherwise("DEGRADED"))
+    observed = observed.withColumn("ClockSkewExceeded", future)
+    priority = F.when((~future) & (F.col("CollectedAtUtc") >= cutoff), 2).when(future, 1).otherwise(0)
+    rank = Window.partitionBy(*keys).orderBy(
+        priority.desc(),
+        F.col("CollectedAtUtc").desc(), F.col("Status").asc(), F.col("ErrorCount").desc_nulls_last(),
+        F.to_json(F.struct("CollectionErrors", "RecordCount", "SchemaVersion")).asc()
+    )
+    latest = observed.withColumn("_rn", F.row_number().over(rank)).filter("_rn = 1").drop("_rn")
+    cutoff = F.lit(as_of - timedelta(minutes=max_age_minutes))
+    return hosts.crossJoin(roster).join(latest, keys, "left").withColumn(
+        "Status", F.when(F.col("CollectedAtUtc").isNull() | (F.col("CollectedAtUtc") < cutoff),
+                         "MISSING").otherwise(F.col("Status"))
+    ).withColumn("CheckedAtUTC", F.lit(as_of))
+
+
+def ingest_collector_health():
+    try:
+        sidecars = spark.read.schema(HEALTH_SCHEMA).option("multiLine", True).option(
+            "mode", "FAILFAST"
+        ).json(f"{LANDING_PATH}/collector_health_*.json")
+    except Exception as exc:
+        if classify_read_failure(exc) != "missing":
+            raise
+        sidecars = spark.createDataFrame([], HEALTH_SCHEMA)
+    snapshot = collector_health_snapshot(
+        sidecars, os.environ.get("GATEWAYMON_EXPECTED_HOSTS", "").split(","),
+        datetime.now(timezone.utc), int(os.environ.get("GATEWAYMON_COLLECTOR_MAX_AGE_MINUTES", "60")),
+        int(os.environ.get("GATEWAYMON_CLOCK_SKEW_MINUTES", "2"))
+    )
+    if snapshot.isEmpty():
+        print("[WARN] No collector hosts observed or configured; coverage is unknown.")
+    snapshot.write.format(_TABLE_FORMAT).mode("overwrite").option("overwriteSchema", "true").save(
+        f"{BRONZE_PATH}/bronze_collector_health"
     )
 
 
@@ -1111,6 +1202,7 @@ if __name__ == "__main__" or os.environ.get("GATEWAYMON_AUTORUN", "1") != "0":
     print(
         f"=== 01_bronze_ingest.py starting at {datetime.now(timezone.utc).isoformat()} ==="
     )
+    ingest_collector_health()
     ingest_gateway_logs()
     ingest_network_metrics()
     ingest_event_log()

@@ -97,7 +97,9 @@ if ([string]::IsNullOrWhiteSpace($LogRootPath)) {
 
 Write-Verbose "Gateway log path: $LogRootPath"
 
+. (Join-Path $PSScriptRoot 'CollectorHealth.ps1')
 if (-not (Test-Path $LogRootPath)) {
+    Write-CollectorHealth -CollectorName 'Collect-GatewayLogs' -OutputPath $OutputPath -CollectionErrors @("Missing log path: $LogRootPath")
     Write-Warning "Gateway log path does not exist: $LogRootPath"
     Write-Warning "Check that performance logging is enabled and the path is correct."
     Write-Warning "See: https://learn.microsoft.com/en-us/data-integration/gateway/service-gateway-performance"
@@ -105,24 +107,41 @@ if (-not (Test-Path $LogRootPath)) {
 }
 
 # ---------------------------------------------------------------------------
-# Incremental watermark
+# Persistent file-version checkpoint
 # [ADAPTED-FROM-FPM / pbigtwmonitor] Incremental delta pattern avoids
 # re-uploading files already processed. Watermark stored locally.
 # Reference: https://github.com/RuiRomano/pbigtwmonitor
 # ---------------------------------------------------------------------------
-$watermarkPath = "$OutputPath\watermark_gateway_logs.json"
+$watermarkPath = (Join-Path $OutputPath 'watermark_gateway_logs.json')
 if (-not (Test-Path $OutputPath)) { New-Item -ItemType Directory -Path $OutputPath | Out-Null }
 
-$watermark = @{ LastProcessedUtc = (Get-Date).AddDays(-1).ToUniversalTime().ToString("o") }
+$lock = [System.IO.File]::Open("$watermarkPath.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+try {
+$initialUtc = (Get-Date).AddDays(-1).ToUniversalTime().ToString("o")
+$watermark = @{ LastProcessedUtc = $initialUtc; FirstEligibleUtc = $initialUtc; CompletedFileVersions = @(); CheckpointVersion = 2 }
+if (-not (Test-Path $watermarkPath)) {
+    $watermark | ConvertTo-Json | Out-File $watermarkPath -Encoding UTF8
+}
 if (Test-Path $watermarkPath) {
     $watermark = Get-Content $watermarkPath -Raw | ConvertFrom-Json
 }
-$lastProcessedUtc = [datetime]::Parse($watermark.LastProcessedUtc)
-
-Write-Verbose "Incremental watermark: $lastProcessedUtc"
+# PowerShell 7.6 can deserialize ISO timestamps as typed DateTimes. Preserve
+# both tick precision and UTC kind. A legacy checkpoint has no durable roster:
+# use its last watermark as an inclusive migration boundary. One-time replay
+# of a boundary file is possible if its old staged output was already removed.
+function Convert-CheckpointUtc($value) {
+    if ($value -is [datetime]) { return $value.ToUniversalTime() }
+    return [datetime]::Parse([string]$value, [System.Globalization.CultureInfo]::InvariantCulture,
+        [System.Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+}
+$lastProcessedUtc = Convert-CheckpointUtc $watermark.LastProcessedUtc
+$firstEligibleUtc = if ($watermark.PSObject.Properties['FirstEligibleUtc']) {
+    Convert-CheckpointUtc $watermark.FirstEligibleUtc
+} else { $lastProcessedUtc }
+Write-Verbose "Checkpoint scan floor: $firstEligibleUtc; newest processed observation: $lastProcessedUtc"
 
 # ---------------------------------------------------------------------------
-# Discover log files newer than watermark
+# Discover files at or after the fixed scan floor; never use a global advancing cutoff.
 # Gateway writes: *_QueryExecutionReport_*.log, *_QueryStartReport_*.log,
 #                 *_QueryExecutionAggregationReport_*.log, *_SystemCounterReport_*.log
 # File naming example: GatewayPerformanceData_QueryExecutionReport_20260101_000000.log
@@ -135,91 +154,125 @@ $logPatterns = @(
     "*_SystemCounterReport_*.log"
 )
 
+$scanErrors = @()
 $newFiles = @()
 foreach ($pattern in $logPatterns) {
     # Array-wrap: an empty pipeline assigns $null, and `$newFiles += $null`
     # would append a phantom null element (inflating .Count) under StrictMode.
-    $files = @(Get-ChildItem -Path $LogRootPath -Filter $pattern -Recurse -ErrorAction SilentlyContinue |
-        Where-Object { $_.LastWriteTimeUtc -gt $lastProcessedUtc } |
-        Sort-Object LastWriteTimeUtc)
+    $files = @(Get-ChildItem -Path $LogRootPath -Filter $pattern -File -Recurse -ErrorAction SilentlyContinue -ErrorVariable +scanErrors |
+            Where-Object { $_.LastWriteTimeUtc -ge $firstEligibleUtc } |
+            Sort-Object LastWriteTimeUtc)
     $newFiles += $files
 }
 
-Write-Verbose "Found $($newFiles.Count) new/modified log files since $lastProcessedUtc"
+Write-Verbose "Found $($newFiles.Count) candidate log files since $firstEligibleUtc"
 
-if ($newFiles.Count -eq 0) {
-    Write-Verbose "No new files to process. Exiting."
-    exit 0
+# Preserve the watermark across partial scans. Remember already staged file versions
+# while retrying unreadable paths, including paths discovered only after access recovers.
+$completed = @{}
+if ($watermark.PSObject.Properties['CompletedFileVersions'] -and @($watermark.CompletedFileVersions).Count -gt 0 -and (-not $watermark.PSObject.Properties['CheckpointVersion'] -or $watermark.CheckpointVersion -ne 2)) {
+    throw "Legacy metadata-only completed file IDs require an approved checkpoint rebaseline; no files staged."
 }
-
-# ---------------------------------------------------------------------------
-# Read and stage each file as a JSON record for bronze ingest
-# [NET-NEW] We do NOT parse column values here -- that is the job of
-# 01_bronze_ingest.py which does schema-adaptive column-name parsing.
-# We only emit the raw CSV content + metadata.
-# This avoids the DataFormat.Error that breaks the PBIT template on upgrade.
-# Pain #4: schema-adaptive approach; breaking change resilience.
-# ---------------------------------------------------------------------------
-$stagingRecords = @()
+if ($watermark.PSObject.Properties['CompletedFileVersions']) {
+    foreach ($id in $watermark.CompletedFileVersions) { $completed[[string]$id] = $true }
+}
 $maxProcessedUtc = $lastProcessedUtc
-
+$collectionErrors = @($scanErrors | ForEach-Object { "$_" })
+$stagedCount = 0
+$hash = [System.Security.Cryptography.SHA256]::Create()
 foreach ($file in $newFiles) {
     try {
-        $rawContent = Get-Content $file.FullName -Raw -Encoding UTF8
+        if ($file.LastWriteTimeUtc -gt $maxProcessedUtc) { $maxProcessedUtc = $file.LastWriteTimeUtc }
+        # Hash actual bytes, not size/mtime (which can be preserved by a rewrite).
+        # Read through a handle which does not share writes on Windows.
+        $source = [System.IO.File]::Open($file.FullName, 'Open', 'Read', 'Read')
+        $buffer = [System.IO.MemoryStream]::new()
+        try {
+            $source.CopyTo($buffer)
+            $bytes = $buffer.ToArray()
+        } finally {
+            $source.Dispose()
+            $buffer.Dispose()
+        }
+        $afterRead = Get-Item -LiteralPath $file.FullName -ErrorAction Stop
+        if ($afterRead.LastWriteTimeUtc.Ticks -ne $file.LastWriteTimeUtc.Ticks -or $afterRead.Length -ne $file.Length -or $bytes.Length -ne $file.Length) {
+            throw "Source file changed during collection; will retry: $($file.FullName)"
+        }
+        $digest = [BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-', '')
+        $identity = "$($env:COMPUTERNAME)|$($file.FullName)|$digest"
+        $id = [BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($identity))).Replace('-', '')
+        if ($completed.ContainsKey($id)) { continue }
+        $outputFile = Join-Path $OutputPath "gateway_logs_$id.json"
+        if (Test-Path -LiteralPath $outputFile) { $completed[$id] = $true; continue }
+        $data = [System.IO.MemoryStream]::new($bytes)
+        $reader = [System.IO.StreamReader]::new($data, [Text.UTF8Encoding]::new($false, $true), $true)
+        try { $rawContent = $reader.ReadToEnd() } finally { $reader.Dispose(); $data.Dispose() }
 
         # Determine log type from filename
         $logType = switch -Wildcard ($file.Name) {
-            "*QueryExecutionReport*"            { "QueryExecution" }
-            "*QueryStartReport*"                { "QueryStart" }
+            "*QueryExecutionReport*" { "QueryExecution" }
+            "*QueryStartReport*" { "QueryStart" }
             "*QueryExecutionAggregationReport*" { "QueryAggregation" }
-            "*SystemCounterReport*"             { "SystemCounter" }
-            default                             { "Unknown" }
+            "*SystemCounterReport*" { "SystemCounter" }
+            default { "Unknown" }
         }
 
         $record = @{
-            SourceFile      = $file.FullName
-            SourceFileName  = $file.Name
-            LogType         = $logType
-            GatewayHostName = $env:COMPUTERNAME
+            SourceFile       = $file.FullName
+            SourceFileName   = $file.Name
+            LogType          = $logType
+            GatewayHostName  = $env:COMPUTERNAME
             FileLastWriteUtc = $file.LastWriteTimeUtc.ToString("o")
-            CollectedAtUtc  = (Get-Date).ToUniversalTime().ToString("o")
-            RawCsvContent   = $rawContent
+            CollectedAtUtc   = (Get-Date).ToUniversalTime().ToString("o")
+            RawCsvContent    = $rawContent
         }
-        $stagingRecords += $record
-
-        if ($file.LastWriteTimeUtc -gt $maxProcessedUtc) {
-            $maxProcessedUtc = $file.LastWriteTimeUtc
+        $tmp = "$outputFile.$([guid]::NewGuid().ToString('N')).tmp"
+        try {
+            ConvertTo-Json -InputObject @($record) -Depth 5 | Set-Content -LiteralPath $tmp -Encoding UTF8
+            [System.IO.File]::Move($tmp, $outputFile)
+        } finally {
+            if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp }
         }
+        $completed[$id] = $true
+        $stagedCount++
     }
     catch {
-        Write-Warning "Failed to read log file $($file.FullName): $_"
+        # Previously a Write-Warning and nothing else. Under a scheduled task
+        # nobody reads warnings, so a log directory the service account cannot
+        # read produced an EMPTY staging file and a successful exit -- a gateway
+        # with zero observability reported as a gateway with zero problems.
+        $errMsg = "Failed to read log file $($file.FullName): $_"
+        Write-Warning $errMsg
+        $collectionErrors += $errMsg
         # Do not update watermark for failed files -- they will retry next run
     }
 }
 
-# ---------------------------------------------------------------------------
-# Write staging output
-# In MVP/dev mode: write to local JSON files for notebook pickup
-# In production: upload directly to OneLake landing zone
-# [Assumption] OneLake ADLS Gen2 endpoint is accessible from gateway host
-# [Unverified] Actual upload mechanism to OneLake requires az CLI or REST
-#              and is not implemented here -- placeholder for Phase 5.
-# ---------------------------------------------------------------------------
-$timestamp = (Get-Date).ToUniversalTime().ToString("yyyyMMdd_HHmmss")
-$outputFile = "$OutputPath\gateway_logs_$timestamp.json"
-
-$stagingRecords | ConvertTo-Json -Depth 5 | Out-File $outputFile -Encoding UTF8
-Write-Verbose "Staged $($stagingRecords.Count) file records to: $outputFile"
-
-# TODO (Phase 5): Replace local JSON write with OneLake upload
-# Pattern from FPM: use Az.Storage or OneLake REST API to PUT to
-# https://{workspace}.dfs.fabric.microsoft.com/{lakehouse}/Files/bronze_landing/
-# Reference: https://learn.microsoft.com/en-us/fabric/onelake/onelake-access-api
-
-# ---------------------------------------------------------------------------
-# Update watermark only after successful staging
-# ---------------------------------------------------------------------------
-@{ LastProcessedUtc = $maxProcessedUtc.ToString("o") } | ConvertTo-Json | Out-File $watermarkPath -Encoding UTF8
-Write-Verbose "Watermark updated to: $maxProcessedUtc"
-
-Write-Output "Collect-GatewayLogs: Staged $($stagingRecords.Count) files. Output: $outputFile"
+$hash.Dispose()
+# Retain completed identifiers across successful runs as well as partial scans.
+# Only LastProcessedUtc is informational; a later-discovered older file or an
+# equal timestamp remains eligible. Retain checkpoint alongside staged files.
+$next = @{
+    LastProcessedUtc = $(if ($collectionErrors.Count -gt 0) { $lastProcessedUtc.ToString("o") } else { $maxProcessedUtc.ToString("o") })
+    FirstEligibleUtc = $firstEligibleUtc.ToString("o")
+    CompletedFileVersions = @($completed.Keys | Sort-Object)
+    CheckpointVersion = 2
+}
+# The watermark already exists. Publish the replacement only after complete staging.
+$checkpointTmp = "$watermarkPath.$([guid]::NewGuid().ToString('N')).tmp"
+try {
+    $next | ConvertTo-Json | Set-Content -LiteralPath $checkpointTmp -Encoding UTF8
+    [System.IO.File]::Replace($checkpointTmp, $watermarkPath, "$checkpointTmp.bak")
+} finally {
+    foreach ($filePath in @($checkpointTmp, "$checkpointTmp.bak")) {
+        if (Test-Path -LiteralPath $filePath) { Remove-Item -LiteralPath $filePath }
+    }
+}
+Write-CollectorHealth -AllowEmpty -CollectorName 'Collect-GatewayLogs' -OutputPath $OutputPath `
+    -CollectionErrors $collectionErrors -RecordCount $stagedCount
+if ($collectionErrors.Count -gt 0) { exit 1 }
+Write-Output "Collect-GatewayLogs: staged $stagedCount file versions."
+exit 0
+} finally {
+    $lock.Dispose()
+}

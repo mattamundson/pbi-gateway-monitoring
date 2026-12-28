@@ -14,6 +14,7 @@ on:
       - 'starter/collectors/**.ps1'
       - 'starter/deploy/**.ps1'
       - 'PSScriptAnalyzerSettings.psd1'
+      - '.github/workflows/lint.yml'
   workflow_dispatch:
 
 jobs:
@@ -28,7 +29,7 @@ jobs:
         shell: pwsh
         run: |
           Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
-          Install-Module -Name PSScriptAnalyzer -Force -Scope CurrentUser
+          Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.24.0 -Force -Scope CurrentUser
 
       - name: Run analyzer
         shell: pwsh

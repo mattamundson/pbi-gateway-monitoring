@@ -277,5 +277,153 @@ class GatewayRegressionTests(unittest.TestCase):
         self.assertIsNone(rows["future-only"].spool_free_pct)
 
 
+    def test_inventory_shapes_and_replay_preserve_observations(self):
+        import json
+        bronze = load_notebook("01_bronze_ingest.py", "regression_inventory_shapes")
+        landing = self.root / "landing"
+        landing.mkdir()
+        bronze.LANDING_PATH = str(landing)
+        bronze.BRONZE_PATH = str(self.root / "Tables")
+        fixtures = [
+            ("singleton", {"GatewayObjectId": "single", "Status": "Live"},
+             {"DatasourceId": "ds1", "Status": "ProbeFailed", "StatusSource": "probe-failed"}),
+            ("array", [{"GatewayObjectId": "array", "Status": "Live"}],
+             [{"DatasourceId": "ds2", "Status": "Error", "StatusSource": "probe"}]),
+            ("empty", [], []),
+            ("absent", [], None),
+            ("incomplete", [{"GatewayObjectId": "partial", "Status": "Unknown"}],
+             [{"DatasourceId": "ds3", "Status": "Unknown"}]),
+        ]
+        for name, nodes, sources in fixtures:
+            e = {"CollectedAtUtc": "2026-07-02T10:00:00Z", "Inventory": nodes}
+            if sources is not None:
+                e["Datasources"] = sources
+            if name == "incomplete":
+                e.update(InventoryComplete=False, DatasourceEnumerationComplete=False)
+            (landing / f"gateway_inventory_{name}.json").write_text(json.dumps(e))
+        for _ in range(2):
+            bronze.ingest_gateway_inventory()
+            bronze.ingest_gateway_datasources()
+        inventory = self.read_table("bronze_gateway_inventory").collect()
+        self.assertEqual(sorted(r.GatewayObjectId for r in inventory), ["array", "partial", "single"])
+        self.assertTrue(all(r._landing_file_id for r in inventory))
+        observations = self.read_table("bronze_inventory_observations").collect()
+        self.assertEqual(len(observations), 5)
+        self.assertEqual(sorted(r.inventory_count for r in observations if r.inventory_count is not None), [0, 0, 1, 1])
+        self.assertEqual(sum(r.datasource_count is None for r in observations), 2)
+        self.assertEqual(sorted(r.datasource_count for r in observations if r.datasource_count is not None), [0, 1, 1])
+        ds = self.read_table("bronze_gateway_datasources")
+        self.assertEqual(ds.count(), 3)
+        partial = next(r for r in observations if r.inventory_complete is False)
+        self.assertIsNone(partial.inventory_count)
+        self.assertIsNone(partial.datasource_count)
+        self.assertFalse(partial.datasource_enumeration_complete)
+        rules = json.loads((NOTEBOOKS.parent / "alerting" / "activator-rules.json").read_text())["rules"]
+        rule = next(r["condition"] for r in rules if r["name"] == "credential-drift")
+        self.assertEqual([r.DatasourceId for r in ds.where(rule).collect()], ["ds2"])
+
+    def test_empty_collector_payloads_and_null_disk_schema(self):
+        import json
+        from unittest.mock import patch
+        bronze = load_notebook("01_bronze_ingest.py", "regression_empty_collectors")
+        landing = self.root / "landing"
+        landing.mkdir()
+        bronze.LANDING_PATH = str(landing)
+        bronze.BRONZE_PATH = str(self.root / "Tables")
+        now = datetime.now().astimezone().isoformat()
+        common = {"CollectedAtUtc": now, "GatewayHostName": "host"}
+        fixtures = {
+            "network_metrics_empty.json": {"NicMetrics": [], "LatencyProbe": None},
+            "event_log_empty.json": {"Events": []},
+            "refresh_history_empty.json": {"RefreshRecords": []},
+            "disk_spool_failed.json": {"DiskInfo": None, "SpoolDirSizeBytes": None,
+                                       "AlertLevel": "UNKNOWN"},
+            "collector_health_disk.json": {"CollectorName": "Collect-DiskSpool",
+                "Status": "DEGRADED", "ErrorCount": 1, "CollectionErrors": ["unavailable"],
+                "RecordCount": 0, "SchemaVersion": 1},
+        }
+        for name, payload in fixtures.items():
+            (landing / name).write_text(json.dumps({**common, **payload}))
+        with patch.dict(os.environ, {"GATEWAYMON_EXPECTED_HOSTS": "host"}):
+            bronze.ingest_collector_health()
+        bronze.ingest_network_metrics()
+        bronze.ingest_event_log()
+        bronze.ingest_refresh_history()
+        (landing / "MashupProcesses_empty.json").write_text("")
+        bronze.ingest_disk_spool()
+        bronze.ingest_mashup_processes()
+        for name in ("bronze_network_metrics", "bronze_event_log", "bronze_refresh_history", "bronze_mashup_processes"):
+            if (self.root / "Tables" / name).exists():
+                self.assertEqual(self.read_table(name).count(), 0)
+        disk = self.read_table("bronze_disk_spool").collect()
+        self.assertEqual(len(disk), 1)
+        self.assertIsNone(disk[0].FreeSpacePct)
+        self.assertIsNone(disk[0].SpoolDirSizeBytes)
+        health = self.read_table("bronze_collector_health").collect()
+        self.assertEqual(len(health), len(bronze.COLLECTOR_ROSTER))
+        self.assertEqual(next(r.Status for r in health if r.CollectorName == "Collect-DiskSpool"), "DEGRADED")
+
+    def test_invalid_inventory_not_published(self):
+        import json
+        bronze = load_notebook("01_bronze_ingest.py", "regression_inventory_invalid")
+        landing = self.root / "landing"
+        landing.mkdir()
+        bronze.LANDING_PATH = str(landing)
+        bronze.BRONZE_PATH = str(self.root / "Tables")
+        (landing / "gateway_inventory_bad.json").write_text(json.dumps({
+            "CollectedAtUtc": "2026-07-02T10:00:00Z", "Inventory": [{"Status": "Live"}]
+        }))
+        with self.assertRaises(ValueError):
+            bronze.ingest_gateway_inventory()
+        self.assertFalse((self.root / "Tables" / "bronze_gateway_inventory").exists())
+
+    def test_collector_health_roster_clock_and_conflicting_observations(self):
+        from pyspark.sql import functions as F
+        bronze = load_notebook("01_bronze_ingest.py", "regression_collector_health")
+        origin = datetime(2026, 7, 2, 10)
+        t = lambda m: origin + timedelta(minutes=m)
+        logs, events = "Collect-GatewayLogs", "Collect-EventLog"
+        sidecars = self.spark.createDataFrame([
+            ("alpha", logs, t(-90), "OK", 0, [], 1, 1),
+            ("BETA", logs, t(-1), "OK", 0, [], 0, 1),
+            ("beta", events, t(0), "OK", 0, [], 1, 1),
+            ("beta", events, t(0), "DEGRADED", 1, ["denied"], 0, 1),
+            ("fast", logs, t(1), "OK", 0, [], 0, 1),
+            ("wild", logs, t(120), "OK", 0, [], 0, 1),
+        ], bronze.HEALTH_SCHEMA)
+        out = bronze.collector_health_snapshot(sidecars, ["ALPHA", "beta", "gamma"], origin, 60)
+        rows = out.collect()
+        by_key = {(r.GatewayHostName, r.CollectorName): r for r in rows}
+        self.assertEqual(len(by_key), len(rows))
+        self.assertEqual(len(rows), 5 * len(bronze.COLLECTOR_ROSTER))
+        self.assertEqual(by_key["alpha", logs].Status, "MISSING")
+        self.assertEqual(by_key["beta", logs].Status, "OK")
+        self.assertEqual(by_key["beta", events].Status, "DEGRADED")
+        self.assertEqual(by_key["gamma", logs].Status, "MISSING")
+        self.assertEqual(by_key["fast", logs].Status, "OK")
+        self.assertEqual(by_key["wild", logs].Status, "DEGRADED")
+        self.assertTrue(by_key["wild", logs].ClockSkewExceeded)
+        with self.assertRaises(ValueError):
+            bronze.collector_health_snapshot(sidecars.withColumn("CollectorName", F.lit("bad")), [], origin, 60)
+        with self.assertRaises(ValueError):
+            bronze.collector_health_snapshot(sidecars.withColumn("RecordCount", F.lit(-1)), [], origin, 60)
+        with self.assertRaises(ValueError):
+            bronze.collector_health_snapshot(sidecars.withColumn("ErrorCount", F.lit(99)), [], origin, 60)
+
+    def test_health_ingest_missing_sidecars_is_not_healthy(self):
+        from unittest.mock import patch
+        bronze = load_notebook("01_bronze_ingest.py", "regression_health_ingest")
+        landing = self.root / "landing"
+        landing.mkdir()
+        bronze.LANDING_PATH = str(landing)
+        bronze.BRONZE_PATH = str(self.root / "Tables")
+        with patch.dict(os.environ, {"GATEWAYMON_EXPECTED_HOSTS": "NeverReported"}):
+            bronze.ingest_collector_health()
+        rows = self.read_table("bronze_collector_health").collect()
+        self.assertEqual(len(rows), len(bronze.COLLECTOR_ROSTER))
+        self.assertEqual({r.GatewayHostName for r in rows}, {"neverreported"})
+        self.assertEqual({r.Status for r in rows}, {"MISSING"})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

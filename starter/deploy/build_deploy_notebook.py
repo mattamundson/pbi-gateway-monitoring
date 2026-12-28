@@ -579,6 +579,8 @@ EXPECTED_TABLES = [
     "bronze_event_log",
     "bronze_disk_spool",
     "bronze_gateway_inventory",
+    "bronze_inventory_observations",
+    "bronze_collector_health",
     "silver_query_execution",
     "silver_triage",
     "silver_identity_attribution",

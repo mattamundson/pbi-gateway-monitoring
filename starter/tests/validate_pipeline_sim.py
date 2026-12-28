@@ -80,7 +80,7 @@ import pyspark
 from pyspark.sql import SparkSession, functions as F
 
 # Resolve the repo's own dirs RELATIVE TO THIS FILE. These were previously
-# hardcoded to /home/user/workspace/kit/... -- absolute paths from the original
+# hardcoded to an old absolute repository path /kit/... -- absolute paths from the original
 # authoring sandbox that exist on no other machine, so the sys.path insert
 # silently did nothing and `import gateway_bronze_lib` only worked by accident
 # when the caller happened to set PYTHONPATH.
