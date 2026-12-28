@@ -3,7 +3,7 @@
 **Scope:** Wrap up internal-test readiness, make a permanent local clone, restore the marketing
 drafts, and produce a runbook for the one remaining live validation (U19).
 
-> Companion raw transcript: `docs/session-logs/raw/2026-07-02-session-full-transcript.jsonl`
+> Companion raw transcript removed from the current tree to reduce unnecessary public exposure; historical Git objects are retained.
 > (full session JSONL snapshot). This markdown is the readable digest of the same session.
 
 ---

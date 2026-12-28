@@ -97,9 +97,11 @@ Hosted CI is an independent gate.
 - [x] Local regression and integration suites verified.
 - [ ] Hosted test and lint runs pass on exact reviewed commit (no bypass).
 - [ ] Windows collector PR integration and Pester execution verified.
-- [ ] Public raw session transcript disposition approved; current-tree cleanup does
-  not remove historical Git objects. Review provenance and rotate credentials if
-  any exposure is confirmed; do not publish credential values.
+- [x] Raw session transcript removal approved; remove the tracked file from this
+  PR's tree and ignore future files under `docs/session-logs/raw/`. Historical
+  Git objects remain intact.
+- [ ] Review historical transcript provenance and rotate credentials if any
+  exposure is confirmed; do not publish credential values.
 - [ ] Live pilot and deployment acceptance (separate approval; no paid workloads
   invoked by the local review).
 - [ ] Review remaining scalability and migration risks against actual source contracts.
