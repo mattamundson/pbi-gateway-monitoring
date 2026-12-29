@@ -108,6 +108,18 @@ class Shadow(unittest.TestCase):
         self.db = sh.connect()
         self.addCleanup(self.db.close)
 
+    def test_inventory_handles_multiple_artifacts_without_accepting_unlocked_inputs(self):
+        from inventory import python_pins
+        prefix = "example==1.2.3"
+        a, b = "a"*64, "b"*64
+        first = prefix + " --hash=sha256:" + a
+        for separator in (" ", " " + chr(92) + "\n  "):
+            double = first + separator + "--hash=sha256:" + b
+            self.assertEqual(list(python_pins(double)), [("example", "1.2.3", [a,b])])
+        for invalid in (prefix, first[:-1], first+" --hash=sha256:xyz", first.replace("==", ">=")):
+            with self.assertRaises(ValueError):
+                list(python_pins(invalid))
+
     def test_fleet_manifest_scope_and_multiplicity(self):
         import fleet
         config = json.loads((ROOT/"config/fleet.sample.json").read_text())

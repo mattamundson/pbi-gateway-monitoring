@@ -7,22 +7,34 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def python_pins(text):
+    """Keep all wheel and source hashes associated with each pinned release."""
+    for raw in text.replace(chr(92) + "\n", " ").splitlines():
+        parts = raw.split()
+        if not parts or parts[0].startswith("#"):
+            continue
+        match = re.fullmatch(r"([\w.-]+)==(\d+(?:\.\d+)*)", parts[0])
+        if not match or len(parts) < 2:
+            raise ValueError("unlocked Python package")
+        hashes = set()
+        for token in parts[1:]:
+            if not re.fullmatch(r"--hash=sha256:[0-9a-f]{64}", token):
+                raise ValueError("invalid artifact hash")
+            hashes.add(token.split(":")[1])
+        yield match[1], match[2], sorted(hashes)
+
+
 def inventory():
     items = []
 
-    def component(kind, name, version, digest=None):
+    def component(kind, name, version, digests=None):
         data = dict(type="library", name=name, version=version, purl=f"pkg:{kind}/{name}@{version}")
-        if digest:
-            data["hashes"] = [{"alg": "SHA-256", "content": digest}]
+        if digests:
+            data["hashes"] = [{"alg": "SHA-256", "content": digest} for digest in digests]
         items.append(data)
 
-    for line in (ROOT / "requirements-dev.txt").read_text().splitlines():
-        if not line or line.startswith("#"):
-            continue
-        match = re.fullmatch(r"([\w.-]+)==([\d.]+) --hash=sha256:([0-9a-f]{64})", line)
-        if not match:
-            raise ValueError("unlocked Python package")
-        component("pypi", *match.groups())
+    for name, version, digests in python_pins((ROOT / "requirements-dev.txt").read_text()):
+        component("pypi", name, version, digests)
     lock = json.loads((ROOT / "starter/config/collector-modules.json").read_text())
     for row in lock["Gateway"] + lock["PowerBI"]:
         component("generic", row["Name"], row["Version"])
