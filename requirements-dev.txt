@@ -1,8 +1,8 @@
 # Local/CI only: Python 3.12 + JDK 17. Fabric manages its own runtime.
 # Versions verified together in the local Delta regression suite.
-pyspark==3.5.10
-delta-spark==3.2.1
-py4j==0.10.9.9
-importlib-metadata==10.2.0
-lazy-importer==0.1.0
-zipp==4.1.2
+pyspark==3.5.10 --hash=sha256:a1c89c22bd4ed5954441aa4bfc83227ba6a483a4b216785ee90d02e2a2b57017
+delta-spark==3.2.1 --hash=sha256:662ff591acbe190d0d0a07e65cde77f9b81f58da940ae8ca85f620b562165fc3
+py4j==0.10.9.9 --hash=sha256:c7c26e4158defb37b0bb124933163641a2ff6e3a3913f7811b0ddbe07ed61533
+importlib-metadata==10.2.0 --hash=sha256:c7a4bf1c7479601f6b8e437cfc14f4f77028ba62a8f34ae95cd93d9774dfba51
+lazy-importer==0.1.0 --hash=sha256:bd93fab7bef18e842eea02b839410954d37889140dc64ca4d9680aec6880c739
+zipp==4.1.2 --hash=sha256:b30cb6cd253122169c47de245ca24a86bac2a5d3802ba15bf7ba6414eb9e144d

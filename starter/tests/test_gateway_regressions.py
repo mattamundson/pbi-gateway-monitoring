@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta
 
 NOTEBOOKS = Path(__file__).resolve().parent.parent / "notebooks"
@@ -58,6 +59,37 @@ class GatewayRegressionTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         os.environ["GATEWAYMON_LAKEHOUSE_ROOT"] = self.tmp.name
         os.environ["GATEWAYMON_TABLE_FORMAT"] = FORMAT
+
+    def test_optional_unmapped_bridge_fails_when_requested(self):
+        bronze = load_notebook("01_bronze_ingest.py", "unmapped_fpm")
+        bronze.USE_FPM_BRIDGE = True
+        with self.assertRaises(NotImplementedError):
+            bronze.ingest_fpm_bridge()
+
+    def test_activity_fallback_is_bounded_and_preserves_execution_grain(self):
+        silver = load_notebook("02_silver_correlate.py", "regression_activity")
+        at = datetime(2026, 7, 2, 10)
+        self.write_table("silver_query_execution", [
+            ("req" if i <= 2 else str(i), str(i), "gw", at if i != 6 else None, at,
+             "src", "Refresh", 1, True, "direct" if i == 1 else None, None)
+            for i in range(1, 8)
+        ], "RequestId string, QueryTrackingId string, GatewayObjectId string, QueryStartTimeUTC timestamp, "
+           "QueryExecutionEndTimeUTC timestamp, DataSource string, QueryType string, QueryExecutionDuration long, "
+           "Success boolean, artifact_id string, artifact_type string")
+        self.write_table("bronze_activity_events", [
+            (key, target, (at + timedelta(seconds=offset)).isoformat()+"Z", mock)
+            for key, target, offset, mock in [
+                ("req", "far", 10, False), ("req", "near", -1, False), ("req", "near", -1, False),
+                ("req", "synthetic", 0, True), ("3", "boundary", 60, False),
+                ("4", "outside", 60.001, False), ("5", "a", 1, False), ("5", "b", -1, False),
+                ("6", "missing-start", 0, False), ("other", "wrong-request", 0, False)]
+        ], "RequestId string, DatasetId string, CreationTime string, _mock boolean")
+        silver.build_silver_identity_attribution()
+        rows = self.read_table("silver_identity_attribution").orderBy("QueryTrackingId").collect()
+        self.assertEqual([r.artifact_id for r in rows], ["direct", "near", "boundary", None, None, None, None])
+        self.assertEqual([r.attribution_confidence for r in rows],
+                         ["EVALUATION_CONTEXT"] + ["FUZZY_TIME_WINDOW"] * 2 + ["UNATTRIBUTED"] * 4)
+        self.assertIn("Ambiguous", rows[4].attribution_method_note)
 
     def test_query_windows_replay_preserves_newer_and_reconciles_completed(self):
         gold = load_notebook("03_gold_aggregate.py", "regression_gold")
@@ -122,6 +154,46 @@ class GatewayRegressionTests(unittest.TestCase):
         self.write_table("silver_query_execution", rows, schema)
         return origin
 
+    def test_side_by_side_event_migration(self):
+        from migration_001_event_keys import project_v1, rehearse
+        record = ("node", datetime(2026, 7, 2, 10), 1)
+        old = self.spark.createDataFrame([record, record],
+            "GatewayHostName string, TimeCreated timestamp, EventId int")
+        result = rehearse(old)
+        self.assertEqual(result.schema, project_v1(result).schema)
+        self.assertEqual(result.filter("EventKey IS NULL AND EventRecordId IS NULL").count(), 2)
+        with self.assertRaises(ValueError):
+            project_v1(old.selectExpr("*", "1 AS EventKey"))
+
+    def test_pipeline_log_preserves_failure_and_success(self):
+        from gateway_bronze_lib import pipeline_run
+        path = str(self.root / "run_log")
+        with patch.dict(os.environ, {"GATEWAYMON_RUN_LOG": path}):
+            with self.assertRaisesRegex(ValueError, "fixture"):
+                with pipeline_run(self.spark, "silver", FORMAT):
+                    raise ValueError("fixture")
+            with pipeline_run(self.spark, "bronze", FORMAT):
+                pass
+        rows = self.spark.read.format(FORMAT).load(path).collect()
+        self.assertCountEqual([r.status for r in rows], ["running","running","success","failed"])
+        self.assertEqual(len({r.run_id for r in rows}), 2)
+        self.assertTrue(all((r.ended_at is None) == (r.status == "running") for r in rows))
+
+    def test_hundred_nodes_with_shared_cluster_labels(self):
+        gold = load_notebook("03_gold_aggregate.py", "fleet_100")
+        at = datetime(2026, 7, 2, 10)
+        nodes = [(f"gw-{i:03d}", f"c-{i//10}", "shared name", at) for i in range(100)]
+        self.write_table("bronze_gateway_inventory", nodes,
+                         "GatewayObjectId string, GatewayClusterId string, GatewayClusterName string, CollectedAtUTC timestamp")
+        self.write_table("silver_query_execution", [(n[0], at) for n in nodes],
+                         "GatewayObjectId string, QueryExecutionEndTimeUTC timestamp")
+        gold.build_gold_cluster_load()
+        rows = self.read_table("gold_cluster_load").collect()
+        self.assertEqual(len(rows), 10)
+        self.assertEqual({r.GatewayClusterId for r in rows}, {n[1] for n in nodes})
+        self.assertTrue(all((r.node_count, r.total_cluster_queries, r.queries_per_node_cv,
+                             r.hottest_node_query_pct) == (10, 10, 0.0, 10.0) for r in rows))
+
     def test_cluster_hour_tie_and_membership(self):
         gold = load_notebook("03_gold_aggregate.py", "cluster_hour")
         at = datetime(2026, 7, 2, 10)
@@ -172,7 +244,6 @@ class GatewayRegressionTests(unittest.TestCase):
 
     def test_file_checkpoint_limits_collected_history(self):
         from pyspark.sql import DataFrame
-        from unittest.mock import patch
         bronze = load_notebook("01_bronze_ingest.py", "checkpoint")
         schema = "_landing_file_id string, shard int"
         self.write_table("bronze_example", [(str(i), 1) for i in range(32)], schema)
@@ -280,13 +351,15 @@ class GatewayRegressionTests(unittest.TestCase):
         bronze.BRONZE_PATH = str(self.root / "Tables")
         header = "RequestId,QueryTrackingId,GatewayObjectId,QueryExecutionEndTimeUTC,QueryExecutionDuration,Success\n"
         (landing / "QueryExecutionReport-one.csv").write_text(header + "r1,t1,gw,2026-07-02T10:00:00,10,true\n" * 2)
-        bronze.ingest_gateway_logs_via_lib()
-        bronze.ingest_gateway_logs_via_lib()
+        for _ in range(3):
+            bronze.ingest_gateway_logs_via_lib()
         # Replaying a file is not a reason to erase identical rows INSIDE it.
         self.assertEqual(self.read_table("bronze_query_execution").count(), 2)
-        (landing / "QueryExecutionReport-two.csv").write_text(header + "r2,t2,gw,2026-07-02T10:01:00,20,true\n")
-        bronze.ingest_gateway_logs_via_lib()
-        self.assertEqual(self.read_table("bronze_query_execution").count(), 3)
+        (landing / "QueryExecutionReport-two.csv").write_text(header + "r2,t2,gw,2026-07-02T04:00:00,20,true\n")
+        for _ in range(2):
+            bronze.ingest_gateway_logs_via_lib()
+            result = self.read_table("bronze_query_execution")
+            self.assertEqual(tuple(result.selectExpr("count(*)", "sum(QueryExecutionDuration)").first()), (3, 40))
 
     def test_json_collector_replay_does_not_duplicate_samples(self):
         import json
@@ -304,6 +377,10 @@ class GatewayRegressionTests(unittest.TestCase):
         self.assertEqual(self.read_table("bronze_network_metrics").count(), 1)
         rows = self.read_table("bronze_network_metrics").collect()
         self.assertEqual(rows[0].GatewayHostName, "host")
+        payload["NicTypo"] = payload.pop("NicMetrics")
+        (landing / "network_metrics_bad.json").write_text(json.dumps(payload))
+        with self.assertRaisesRegex(ValueError, "network_metrics"):
+            bronze.ingest_network_metrics()
         self.assertTrue(rows[0]._landing_file_id)
 
     def test_event_recovery_replays_same_file_and_preserves_record_identity(self):
@@ -380,6 +457,10 @@ class GatewayRegressionTests(unittest.TestCase):
         self.assertEqual((rows[0]._gateway_host, rows[0].QueryExecutionDuration, rows[0].Success), ("host-a",10,True))
         self.assertIsNone(rows[0].ErrorMessage)
         self.assertEqual(rows[0]._cast_errors, [])
+        payload["RawCsvContent"] = payload["RawCsvContent"].replace("RequestId", "RequestTypo")
+        (landing / "gateway_logs_typo.json").write_text(json.dumps([payload]))
+        with self.assertRaisesRegex(ValueError, "header"):
+            bronze.ingest_gateway_logs()
 
     def test_gateway_health_uses_latest_eligible_spool_observation(self):
         gold = load_notebook("03_gold_aggregate.py", "regression_spool_asof")
@@ -481,7 +562,6 @@ class GatewayRegressionTests(unittest.TestCase):
 
     def test_empty_collector_payloads_and_null_disk_schema(self):
         import json
-        from unittest.mock import patch
         bronze = load_notebook("01_bronze_ingest.py", "regression_empty_collectors")
         landing = self.root / "landing"
         landing.mkdir()
@@ -568,7 +648,6 @@ class GatewayRegressionTests(unittest.TestCase):
             bronze.collector_health_snapshot(sidecars.withColumn("ErrorCount", F.lit(99)), [], origin, 60)
 
     def test_health_ingest_missing_sidecars_is_not_healthy(self):
-        from unittest.mock import patch
         bronze = load_notebook("01_bronze_ingest.py", "regression_health_ingest")
         landing = self.root / "landing"
         landing.mkdir()
@@ -583,4 +662,25 @@ class GatewayRegressionTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    # Report actual calls to the Bronze module. A single-test invocation
+    # should remain useful when debugging, so gate only the full suite.
+    calls = set()
+    def record(frame, event, arg):
+        if event == "call" and frame.f_code.co_filename.endswith("01_bronze_ingest.py"):
+            calls.add(frame.f_code.co_name)
+
+    sys.setprofile(record)
+    try:
+        result = unittest.main(verbosity=2, exit=False).result
+    finally:
+        sys.setprofile(None)
+    if not result.wasSuccessful() or result.skipped:
+        raise SystemExit(1)
+    if len(sys.argv) == 1:
+        import ast
+        tree = ast.parse((NOTEBOOKS / "01_bronze_ingest.py").read_text(encoding="utf-8"))
+        required = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)
+                    and node.name.startswith("ingest_")} | {"_write_bronze_delta", "_emit_schema_warnings"}
+        print("Bronze calls observed:", ", ".join(sorted(required & calls)))
+        if required - calls:
+            raise SystemExit(f"Missing Bronze calls: {sorted(required - calls)}")

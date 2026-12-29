@@ -1,0 +1,12 @@
+// Run every five minutes on completed intervals. Require all 72 historical bins.
+let cutoff = bin(now(), 5m);
+bronze_disk_spool
+| where CollectedAtUTC >= cutoff-6h and CollectedAtUTC < cutoff and isnotnull(FreeSpaceBytes)
+| make-series free=avg(FreeSpaceBytes / 1073741824.0) default=-1.0
+    on CollectedAtUTC from cutoff-6h to cutoff+30m step 5m by GatewayHostName
+| where array_index_of(free, -1.0, 0, 72) == -1
+| extend forecast=series_decompose_forecast(free,6,0,'linefit')
+| mv-expand projected=array_slice(forecast,72,77) to typeof(double)
+| summarize min_forecast_free_gb=min(projected), points=countif(isnotnull(projected)) by GatewayHostName
+| where points == 6
+| project GatewayHostName, min_forecast_free_gb, forecast_horizon_minutes=30

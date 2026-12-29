@@ -142,13 +142,9 @@ def extract_scanner(token: str, modified_since: dt.datetime | None = None) -> li
         scan = _post(
             f"{PBI_ADMIN}/workspaces/getInfo",
             token,
-            params={
-                "lineage": "true",
-                "datasourceDetails": "true",
-                "datasetSchema": "true",
-                "datasetExpressions": "true",
-                "getArtifactUsers": "true",
-            },
+            # Inventory needs item IDs and names only. Do not request artifact
+            # principals, M/DAX expressions, datasource details or lineage.
+            params={},
             body={"workspaces": batch},
         )
         scan_id = scan["id"]
@@ -250,6 +246,44 @@ def extract_refreshables(token: str, top: int = 1000) -> list[dict]:
 # -----------------------------------------------------------------------------
 # Bronze landing
 # -----------------------------------------------------------------------------
+def minimize_activity(event):
+    """Persist only fields consumed by the pipeline. Identity is suppressed without a key."""
+    import hashlib
+    import hmac
+    allow = ("Id", "Operation", "WorkspaceId", "CapacityId", "CreationTime", "RequestId", "DatasetId")
+    row = {name: event.get(name) for name in allow}
+    user = (event.get("UserId") or "").strip().casefold()
+    mode = os.environ.get("PSEUDONYMIZE_IDENTITY", "1")
+    if mode not in ("0", "1"):
+        raise ValueError("PSEUDONYMIZE_IDENTITY must be 0 or 1")
+    key = os.environ.get("GATEWAYMON_IDENTITY_KEY", "")
+    if mode == "0":
+        if os.environ.get("GATEWAYMON_ALLOW_RAW_IDENTITY") != "1":
+            raise ValueError("Raw identity requires an explicit second opt-in")
+        row["UserId"] = user or None
+    elif key and len(key.encode()) < 32:
+        raise ValueError("Use at least 32 bytes for the tenant identity key")
+    elif user and key:
+        row["UserId"] = hmac.new(key.encode(), user.encode(), hashlib.sha256).hexdigest()
+    else:
+        row["UserId"] = None
+    return row
+
+
+def minimize_scan(batch):
+    kinds = ("reports", "datasets", "dataflows", "dashboards", "notebooks",
+             "pipelines", "lakehouses", "eventhouses", "warehouses")
+    workspaces = []
+    for ws in batch["workspaces"]:
+        row = {k: ws.get(k) for k in ("id", "name", "capacityId")}
+        for kind in kinds:
+            if kind in ws:
+                row[kind] = [{"id": v.get("id"), "name": v.get("name")}
+                             for v in ws[kind] or []]
+        workspaces.append(row)
+    return {"workspaces": workspaces}
+
+
 def _write_bronze_json(records: list[dict], table: str) -> int:
     """Write raw records to bronze. Spark Delta on cluster; JSON files off-cluster."""
     provenance = {
@@ -258,6 +292,10 @@ def _write_bronze_json(records: list[dict], table: str) -> int:
         "_collector_version": "1.0",
         "_mock": MOCK,
     }
+    if table == "bronze_activity_events":
+        records = [minimize_activity(event) for event in records]
+    elif table == "bronze_scanner_result":
+        records = [minimize_scan(batch) for batch in records]
     stamped = [{**r, **provenance} for r in records]
     if _SPARK and not os.getenv("FORCE_JSON_LANDING"):
         from gateway_bronze_lib import write_registered_delta_snapshot

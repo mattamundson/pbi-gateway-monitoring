@@ -1,7 +1,7 @@
 {
   "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/pbir/definition/report/1.0.0/schema.json",
   "name": "Nexus Gateway & Fabric Observatory",
-  "_label": "[NET-NEW] enhanced report \u2014 12 pages, gateway depth + tenant breadth",
+  "_label": "Design scaffold \u2022 20 pages",
   "_honesty_note": "Design scaffold with field hints. Desktop binding and rendering remain unverified. No PBIX emitted (Desktop/Fabric-only). Tenant pages render empty until the tenant-extract pipeline lands gold_capacities/activities/inventory/refreshables.",
   "version": "5.0",
   "themeCollection": {
@@ -548,7 +548,7 @@
           "height": 200,
           "config": "{\"name\": \"Triage_Detail\", \"singleVisual\": {\"visualType\": \"matrix\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Triage Detail'\"}}}}}]}}}",
           "filters": "[]",
-          "_field_hint": "DataSource x ErrorMessage x layer x confidence"
+          "_field_hint": "silver_triage[failure_layer] by silver_triage[triage_confidence]"
         }
       ]
     },
@@ -899,6 +899,406 @@
           "config": "{\"name\": \"Refresh_Detail\", \"singleVisual\": {\"visualType\": \"matrix\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Refresh Detail'\"}}}}}]}}}",
           "filters": "[]",
           "_field_hint": "Workspace x Dataset x Status x Duration"
+        }
+      ]
+    },
+    {
+      "name": "Logs Explorer",
+      "displayName": "Logs Explorer",
+      "displayOption": "FitToPage",
+      "width": 1280,
+      "height": 720,
+      "_job_to_be_done": "Which failure layers warrant a restricted log review?",
+      "visualContainers": [
+        {
+          "x": 200,
+          "y": 40,
+          "z": 0,
+          "width": 170,
+          "height": 80,
+          "config": "{\"name\": \"Failures_with_OS_evidence\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Failures with OS evidence'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[Failures With OS Event]"
+        },
+        {
+          "x": 378,
+          "y": 40,
+          "z": 0,
+          "width": 170,
+          "height": 80,
+          "config": "{\"name\": \"Triage_coverage\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Triage coverage'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[Triage Coverage %]"
+        },
+        {
+          "x": 200,
+          "y": 130,
+          "z": 0,
+          "width": 535,
+          "height": 200,
+          "config": "{\"name\": \"Layer_and_confidence\", \"singleVisual\": {\"visualType\": \"matrix\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Layer and confidence'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "silver_triage[failure_layer] by silver_triage[triage_confidence]"
+        },
+        {
+          "x": 745,
+          "y": 130,
+          "z": 0,
+          "width": 535,
+          "height": 200,
+          "config": "{\"name\": \"OS_evidence_by_day\", \"singleVisual\": {\"visualType\": \"columnChart\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'OS evidence by day'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[Failures With OS Event] by silver_triage[_partition_date]"
+        }
+      ]
+    },
+    {
+      "name": "Mashups Logs",
+      "displayName": "Mashups Logs",
+      "displayOption": "FitToPage",
+      "width": 1280,
+      "height": 720,
+      "_job_to_be_done": "Which host groups exceeded their memory threshold?",
+      "visualContainers": [
+        {
+          "x": 200,
+          "y": 40,
+          "z": 0,
+          "width": 170,
+          "height": 80,
+          "config": "{\"name\": \"Runaway_groups\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Runaway groups'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[Runaway Mashup Groups]"
+        },
+        {
+          "x": 200,
+          "y": 130,
+          "z": 0,
+          "width": 535,
+          "height": 200,
+          "config": "{\"name\": \"Host_summary\", \"singleVisual\": {\"visualType\": \"matrix\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Host summary'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "gold_mashup_health[HostName] by gold_mashup_health[runaway_container]"
+        },
+        {
+          "x": 745,
+          "y": 130,
+          "z": 0,
+          "width": 535,
+          "height": 200,
+          "config": "{\"name\": \"Peak_working_set_by_host\", \"singleVisual\": {\"visualType\": \"clusteredBarChart\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Peak working set by host'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[Peak Mashup Working Set (MB)] by gold_mashup_health[HostName]"
+        }
+      ]
+    },
+    {
+      "name": "Requests",
+      "displayName": "Requests",
+      "displayOption": "FitToPage",
+      "width": 1280,
+      "height": 720,
+      "_job_to_be_done": "Which tracking IDs belong to this request?",
+      "visualContainers": [
+        {
+          "x": 200,
+          "y": 40,
+          "z": 0,
+          "width": 170,
+          "height": 80,
+          "config": "{\"name\": \"Execution_count\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Execution count'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[Execution Count]"
+        },
+        {
+          "x": 200,
+          "y": 130,
+          "z": 0,
+          "width": 535,
+          "height": 200,
+          "config": "{\"name\": \"Execution_detail\", \"singleVisual\": {\"visualType\": \"matrix\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Execution detail'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "silver_identity_attribution[RequestId] by silver_identity_attribution[QueryTrackingId]"
+        },
+        {
+          "x": 745,
+          "y": 130,
+          "z": 0,
+          "width": 535,
+          "height": 200,
+          "config": "{\"name\": \"Execution_duration_by_type\", \"singleVisual\": {\"visualType\": \"clusteredBarChart\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Execution duration by type'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[Avg Query Duration (ms)] by silver_identity_attribution[QueryType]"
+        }
+      ]
+    },
+    {
+      "name": "Counters Deep-Dive",
+      "displayName": "Counters Deep-Dive",
+      "displayOption": "FitToPage",
+      "width": 1280,
+      "height": 720,
+      "_job_to_be_done": "Are CPU and network pressure occurring on the same gateway?",
+      "visualContainers": [
+        {
+          "x": 200,
+          "y": 40,
+          "z": 0,
+          "width": 170,
+          "height": 80,
+          "config": "{\"name\": \"System_minus_gateway_CPU\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'System minus gateway CPU'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[System CPU - Gateway CPU Gap %]"
+        },
+        {
+          "x": 378,
+          "y": 40,
+          "z": 0,
+          "width": 170,
+          "height": 80,
+          "config": "{\"name\": \"Relay_latency_p95\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Relay latency p95'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[Network Latency P95 (ms)]"
+        },
+        {
+          "x": 200,
+          "y": 130,
+          "z": 0,
+          "width": 535,
+          "height": 200,
+          "config": "{\"name\": \"Memory_by_node\", \"singleVisual\": {\"visualType\": \"matrix\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Memory by node'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[Avg Gateway Mem (MB)] by gold_gateway_health[GatewayObjectId]"
+        },
+        {
+          "x": 745,
+          "y": 130,
+          "z": 0,
+          "width": 535,
+          "height": 200,
+          "config": "{\"name\": \"CPU_and_network\", \"singleVisual\": {\"visualType\": \"scatterChart\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'CPU and network'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[Avg Gateway CPU %] vs [Network Utilization %] by gold_gateway_health[GatewayObjectId]"
+        }
+      ]
+    },
+    {
+      "name": "Gateway Profile",
+      "displayName": "Gateway Profile",
+      "displayOption": "FitToPage",
+      "width": 1280,
+      "height": 720,
+      "_job_to_be_done": "Which version and current cluster should an operator check?",
+      "visualContainers": [
+        {
+          "x": 200,
+          "y": 40,
+          "z": 0,
+          "width": 170,
+          "height": 80,
+          "config": "{\"name\": \"Status_for_selected_node\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Status for selected node'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[Gateway Status]"
+        },
+        {
+          "x": 378,
+          "y": 40,
+          "z": 0,
+          "width": 170,
+          "height": 80,
+          "config": "{\"name\": \"Heartbeat_age\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Heartbeat age'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[Heartbeat Age (minutes)]"
+        },
+        {
+          "x": 200,
+          "y": 130,
+          "z": 0,
+          "width": 535,
+          "height": 200,
+          "config": "{\"name\": \"Current_fleet\", \"singleVisual\": {\"visualType\": \"matrix\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Current fleet'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "gold_dim_gateway[GatewayClusterName] by gold_dim_gateway[GatewayNodeName] by gold_dim_gateway[Version]"
+        }
+      ]
+    },
+    {
+      "name": "Alerting State",
+      "displayName": "Alerting State",
+      "displayOption": "FitToPage",
+      "width": 1280,
+      "height": 720,
+      "_job_to_be_done": "Which current threshold breaches need investigation?",
+      "visualContainers": [
+        {
+          "x": 200,
+          "y": 40,
+          "z": 0,
+          "width": 170,
+          "height": 80,
+          "config": "{\"name\": \"Offline\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Offline'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[Nodes Offline]"
+        },
+        {
+          "x": 378,
+          "y": 40,
+          "z": 0,
+          "width": 170,
+          "height": 80,
+          "config": "{\"name\": \"Critical_spool\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Critical spool'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[Critical Spool Nodes]"
+        },
+        {
+          "x": 556,
+          "y": 40,
+          "z": 0,
+          "width": 170,
+          "height": 80,
+          "config": "{\"name\": \"Saturated\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Saturated'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[Saturated Nodes]"
+        },
+        {
+          "x": 734,
+          "y": 40,
+          "z": 0,
+          "width": 170,
+          "height": 80,
+          "config": "{\"name\": \"Datasource_errors\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Datasource errors'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[Datasources In Error]"
+        },
+        {
+          "x": 912,
+          "y": 40,
+          "z": 0,
+          "width": 170,
+          "height": 80,
+          "config": "{\"name\": \"Interpretation\", \"singleVisual\": {\"visualType\": \"textbox\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Interpretation'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "Snapshot conditions only. Verify alert history separately."
+        },
+        {
+          "x": 200,
+          "y": 130,
+          "z": 0,
+          "width": 535,
+          "height": 200,
+          "config": "{\"name\": \"Risk_by_gateway\", \"singleVisual\": {\"visualType\": \"matrix\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Risk by gateway'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[Gateway Status] by gold_dim_gateway[GatewayNodeName]"
+        }
+      ]
+    },
+    {
+      "name": "Trends",
+      "displayName": "Trends",
+      "displayOption": "FitToPage",
+      "width": 1280,
+      "height": 720,
+      "_job_to_be_done": "How did volume and errors change across the selected dates?",
+      "visualContainers": [
+        {
+          "x": 200,
+          "y": 40,
+          "z": 0,
+          "width": 170,
+          "height": 80,
+          "config": "{\"name\": \"Days_selected\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Days selected'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[NumberDays]"
+        },
+        {
+          "x": 378,
+          "y": 40,
+          "z": 0,
+          "width": 170,
+          "height": 80,
+          "config": "{\"name\": \"Starting_date\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Starting date'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[SinceDate]"
+        },
+        {
+          "x": 200,
+          "y": 130,
+          "z": 0,
+          "width": 535,
+          "height": 200,
+          "config": "{\"name\": \"Daily_volume\", \"singleVisual\": {\"visualType\": \"lineChart\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Daily volume'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[Total Queries] by gold_query_performance[_partition_date]"
+        },
+        {
+          "x": 745,
+          "y": 130,
+          "z": 0,
+          "width": 535,
+          "height": 200,
+          "config": "{\"name\": \"Daily_error_rate\", \"singleVisual\": {\"visualType\": \"lineChart\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Daily error rate'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[Gateway Error Rate %] by gold_query_performance[_partition_date]"
+        }
+      ]
+    },
+    {
+      "name": "Attribution Gaps",
+      "displayName": "Attribution Gaps",
+      "displayOption": "FitToPage",
+      "width": 1280,
+      "height": 720,
+      "_job_to_be_done": "Which executions have direct, inferred or missing evidence?",
+      "visualContainers": [
+        {
+          "x": 200,
+          "y": 40,
+          "z": 0,
+          "width": 170,
+          "height": 80,
+          "config": "{\"name\": \"Direct_context\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Direct context'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[Attribution % Evaluation Context]"
+        },
+        {
+          "x": 378,
+          "y": 40,
+          "z": 0,
+          "width": 170,
+          "height": 80,
+          "config": "{\"name\": \"Time_window\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Time window'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[Attribution % Fuzzy Time Window]"
+        },
+        {
+          "x": 556,
+          "y": 40,
+          "z": 0,
+          "width": 170,
+          "height": 80,
+          "config": "{\"name\": \"No_attribution\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'No attribution'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[Attribution % Unattributed]"
+        },
+        {
+          "x": 734,
+          "y": 40,
+          "z": 0,
+          "width": 170,
+          "height": 80,
+          "config": "{\"name\": \"Separate_pilot_metrics\", \"singleVisual\": {\"visualType\": \"textbox\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Separate pilot metrics'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "Workspace identity rate and routed-item eligibility require pilot evidence."
+        },
+        {
+          "x": 200,
+          "y": 130,
+          "z": 0,
+          "width": 535,
+          "height": 200,
+          "config": "{\"name\": \"Confidence_by_query_type\", \"singleVisual\": {\"visualType\": \"matrix\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Confidence by query type'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "silver_identity_attribution[attribution_confidence] by silver_identity_attribution[QueryType]"
         }
       ]
     },

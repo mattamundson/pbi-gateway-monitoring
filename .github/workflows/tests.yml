@@ -5,6 +5,8 @@ on:
     paths:
       - 'starter/**'
       - 'requirements-dev.txt'
+      - 'VERSION'
+      - 'scripts/lint.ps1'
       - 'docs/roadmap_tasks.json'
       - 'docs/TASKLIST.md'
       - 'scripts/render_tasklist.py'
@@ -14,6 +16,8 @@ on:
     paths:
       - 'starter/**'
       - 'requirements-dev.txt'
+      - 'VERSION'
+      - 'scripts/lint.ps1'
       - 'docs/roadmap_tasks.json'
       - 'docs/TASKLIST.md'
       - 'scripts/render_tasklist.py'
@@ -33,6 +37,14 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
+      - run: python -S starter/tests/test_operations.py
+      - run: python -S starter/operations/inventory.py > declared.cdx.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: declared-dependencies
+          path: declared.cdx.json
+          if-no-files-found: error
 
       - name: Verify repository roadmap and generator (no private ledger)
         run: |
@@ -96,6 +108,33 @@ jobs:
       - name: Check activator-rules.md is in sync with its source JSON (T4)
         run: python starter/alerting/generate_rules_md.py --check
 
+  infra:
+    name: Offline infrastructure contracts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.11.4'
+      - working-directory: starter/deploy/infra
+        run: |
+          terraform fmt -check
+          terraform init -backend=false -input=false
+          terraform validate
+          terraform test
+      - name: Parse collector staging playbook
+        run: ruby -ryaml -e 'YAML.safe_load_file("starter/deploy/fleet-stage.yml")'
+
+  kql:
+    name: KQL syntax and column contracts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - run: dotnet run --project starter/tests/KqlCheck
+
   tier2-spark:
     name: Tier 2 medallion (PySpark + JDK 17)
     runs-on: ubuntu-latest
@@ -117,7 +156,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install PySpark + Delta
-        run: pip install -r requirements-dev.txt
+        run: python -m pip install --require-hashes -r requirements-dev.txt
 
       - name: Generate synthetic gateway logs
         run: python starter/tests/generate_synthetic_logs.py

@@ -641,12 +641,14 @@ def build_gold_mashup_health(as_of=None):
 # Auto-runs in a Fabric notebook (__name__ != "__main__"). Tests import this module
 # to call build_gold_* directly and set GATEWAYMON_AUTORUN=0 to suppress auto-run.
 if __name__ == "__main__" or os.environ.get("GATEWAYMON_AUTORUN", "1") != "0":
-    print(f"=== 03_gold_aggregate.py starting at {datetime.now(timezone.utc).isoformat()} ===")
-    build_gold_gateway_health()
-    build_gold_query_windows()
-    build_gold_query_performance()
-    build_gold_cluster_load()
-    build_gold_dim_gateway()
-    build_gold_gateway_datasources()
-    build_gold_mashup_health()
-    print("=== 03_gold_aggregate.py complete ===")
+    from gateway_bronze_lib import pipeline_run
+    with pipeline_run(spark, "gold", _TABLE_FORMAT):
+        print(f"=== 03_gold_aggregate.py starting at {datetime.now(timezone.utc).isoformat()} ===")
+        build_gold_gateway_health()
+        build_gold_query_windows()
+        build_gold_query_performance()
+        build_gold_cluster_load()
+        build_gold_dim_gateway()
+        build_gold_gateway_datasources()
+        build_gold_mashup_health()
+        print("=== 03_gold_aggregate.py complete ===")

@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "defaults": {"outputPath": "C:\\GatewayMonitor\\output"},
+  "clusters": [
+    {"id": "central", "workspace": "lab-a", "hosts": [
+      {"id": "gw-01"},
+      {"id": "gw-02", "overrides": {"spoolPath": "D:\\Sandbox\\Spooler"}}
+    ]},
+    {"id": "west", "workspace": "lab-b", "hosts": [{"id": "gw-03"}]}
+  ]
+}

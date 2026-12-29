@@ -28,7 +28,7 @@
 #   breaks the Microsoft PBIT template) AND the InvalidColumnName failure on new
 #   unit-suffixed headers like `Something(ms)` (confirmed on a real tenant via
 #   Load-to-Tables -- see LIVE-TENANT-FINDINGS.md 2026-07-01). The legacy
-#   driver-side parser (parse_csv_schema_adaptive, below) is RETAINED only as a
+#   driver-side parser (parse_envelope_csv in the shared library) is RETAINED only as a
 #   documented FALLBACK for the JSON-staged (RawCsvContent) collector format and
 #   for non-standard dialects; the primary path is the lib.
 #
@@ -104,12 +104,10 @@ from pyspark.sql.types import (
     ArrayType,
 )
 from delta.tables import DeltaTable
-from gateway_bronze_lib import read_table_strict
+from gateway_bronze_lib import ENVELOPES, validate_envelope, read_table_strict, parse_envelope_csv, _cast_value, type_mashup_processes
 import json
 import csv
 import io
-import base64
-import binascii
 import uuid
 import hashlib
 from datetime import datetime, timezone
@@ -139,25 +137,10 @@ except Exception:
 # ── Shared bronze lib: single source of truth for the schema-adaptive,
 #    column-name-sanitizing gateway CSV reader (the tested, real-Spark-proven
 #    pain #4 fix). The notebook's gateway-log path routes through this. ──
-# In Fabric, %run the lib notebook first, OR (local/CI) import it from the same
-# folder. Guarded so the notebook still loads if the lib isn't importable, in
-# which case ingest_gateway_logs() falls back to the driver-side parser.
-try:
-    from gateway_bronze_lib import (
-        read_gateway_csv,
-        classify_read_failure,
-        cast_query_execution,
-        add_artifact_identity,
-        QUERY_EXECUTION_RENAME,
-    )
-
-    _BRONZE_LIB_AVAILABLE = True
-except ImportError:
-    _BRONZE_LIB_AVAILABLE = False
-    print(
-        "[WARN] gateway_bronze_lib not importable -- gateway-log ingest will use "
-        "the driver-side fallback parser. In Fabric, %run the lib notebook first."
-    )
+from gateway_bronze_lib import (
+    read_gateway_csv, classify_read_failure, cast_query_execution,
+    add_artifact_identity, QUERY_EXECUTION_RENAME,
+)
 
 # ── KNOWN COLUMN SCHEMA — sourced from MS docs, not invented ───────────────
 # Source: https://learn.microsoft.com/en-us/data-integration/gateway/service-gateway-performance
@@ -210,218 +193,6 @@ SYSTEM_COUNTER_KNOWN_COLS = {
 }
 
 
-def parse_csv_schema_adaptive(
-    raw_csv: str,
-    known_cols: dict,
-    source_file: str,
-    log_type: str,
-    host: str,
-    collected_at: str,
-):
-    """
-    Parse a raw CSV string using column-NAME-based matching (not positional).
-    This is DIFFERENTIATOR #5: schema-adaptive parsing.
-
-    Design:
-      - First row = headers. Map each header to known_cols dict.
-      - Known columns: cast to correct type.
-      - Unknown columns: collect into _extra_cols MAP<STRING, STRING>.
-      - Missing known columns: fill with None (null).
-      - Result: a list of dicts suitable for spark.createDataFrame().
-
-    Why this matters:
-      The Microsoft PBIT template uses positional CSV parsing in Power Query.
-      When the gateway team adds a new column between existing columns (confirmed
-      in community reports post-upgrade), the positional index shifts and
-      Power Query raises DataFormat.Error: "more columns in result than expected."
-      Column-name-based parsing is immune to this failure mode.
-    """
-    # FIX (Phase 5 hardening): use a proper RFC-4180 CSV reader instead of a
-    # naive line.split(","). ErrorMessage (and QueryText/EvaluationContext) can
-    # contain commas, quotes, and embedded newlines; a naive split silently
-    # corrupts every row where that happens -- and ErrorMessage is central to
-    # Differentiator #2 (triage), so this bug would poison the highest-value join.
-    # Python's csv module handles quoted fields, escaped quotes (""), and
-    # embedded commas/newlines correctly. We still parse by column NAME (not
-    # position), preserving schema-adaptivity (Differentiator #5).
-    reader = csv.reader(io.StringIO(raw_csv))
-    try:
-        all_rows = list(reader)
-    except csv.Error:
-        # Never raise: fall back to line-based read so one bad file can't halt ingest
-        all_rows = [ln.split(",") for ln in raw_csv.strip().splitlines()]
-
-    if len(all_rows) < 2:
-        return []  # Empty or header-only file
-
-    headers = [h.strip().strip('"') for h in all_rows[0]]
-
-    # Build a mapping: csv_header_index -> (delta_col_name, type_obj) or None
-    col_map = {}  # index -> (delta_name, type) for known cols
-    for i, h in enumerate(headers):
-        if h in known_cols:
-            col_map[i] = known_cols[h]
-        # else: will go to _extra_cols
-
-    records = []
-    for values in all_rows[1:]:
-        if not values or (len(values) == 1 and not values[0].strip()):
-            continue
-        # csv.reader already stripped the outer quotes and un-escaped "";
-        # trim residual whitespace only.
-        values = [v.strip() if v is not None else v for v in values]
-
-        row = {}
-        extra_cols = {}
-        cast_errors = []  # U14: per-row quarantine of unparseable values
-
-        for i, val in enumerate(values):
-            if i >= len(headers):
-                # More values than headers — capture as overflow
-                extra_cols[f"_overflow_{i}"] = val
-                continue
-
-            header = headers[i]
-            if i in col_map:
-                delta_name, col_type = col_map[i]
-                # U14: distinguish a genuine null from an UNPARSEABLE value. A bad
-                # numeric (e.g. "N/A" in a (ms) column) must not be silently coerced
-                # to null with no trace — record it in _cast_errors so data-quality
-                # issues are visible in the bronze table, not masked.
-                casted, cast_ok = _cast_value(val, col_type)
-                row[delta_name] = casted
-                if not cast_ok:
-                    cast_errors.append(
-                        {"column": delta_name, "raw_value": val,
-                         "target_type": type(col_type).__name__}
-                    )
-            else:
-                # Unknown column — preserve in _extra_cols
-                extra_cols[header] = val
-
-        # Fill missing known columns with None
-        for csv_name, (delta_name, _) in known_cols.items():
-            if delta_name not in row:
-                row[delta_name] = None
-
-        row["_extra_cols"] = extra_cols if extra_cols else {}
-        # U14: sidecar of quarantined cast failures (empty list when the row is clean).
-        row["_cast_errors"] = cast_errors
-        row["_source_file"] = source_file
-        row["_log_type"] = log_type
-        row["_gateway_host"] = host
-        row["_ingested_at"] = collected_at
-
-        records.append(row)
-
-    return records
-
-
-def _cast_value(val: str, col_type):
-    """Best-effort type casting. Never raises.
-
-    U14: returns a (value, cast_ok) tuple so the caller can distinguish a genuine
-    null/empty (cast_ok=True, value=None) from an UNPARSEABLE value that was coerced
-    to null (cast_ok=False). The latter is quarantined into the row's _cast_errors
-    so silent data-quality loss becomes visible.
-    """
-    if (
-        val is None
-        or val.strip() == ""
-        or val.strip().lower() in ("null", "nan", "none")
-    ):
-        return None, True  # legitimate null — not an error
-    try:
-        if isinstance(col_type, LongType):
-            return int(float(val)), True  # float() first handles "0.0" strings
-        elif isinstance(col_type, DoubleType):
-            return float(val), True
-        elif isinstance(col_type, BooleanType):
-            token = val.strip().lower()
-            if token in ("true", "1", "yes"):
-                return True, True
-            if token in ("false", "0", "no"):
-                return False, True
-            return None, False
-        elif isinstance(col_type, TimestampType):
-            # Gateway timestamps are UTC ISO8601 or "YYYY-MM-DD HH:MM:SS"
-            # Return as string; Spark timestamp cast handles both formats
-            return val, True
-        else:
-            return val, True
-    except (ValueError, TypeError):
-        # Unparseable for the target type — coerce to null but FLAG it (U14).
-        return None, False
-
-
-def parse_evaluation_context(df):
-    """
-    Parse the EvaluationContext JSON column from QueryStart logs.
-    EvaluationContext contains artifactId (datasetId/dataflowId) for
-    Fabric workloads only.
-
-    [Unverified] EvaluationContext JSON structure confirmed from MS docs
-    and 3Cloud blog analysis:
-      https://learn.microsoft.com/en-us/data-integration/gateway/service-gateway-performance
-      https://3cloudsolutions.com/resources/monitoring-power-bi-on-premises-data-gateway-performance/
-
-    LIMITATION: Only populated for Fabric workloads.
-    NOT populated for: Dataflow Gen1, Paginated Reports, or Power BI
-    datasets on shared capacity. These rows will have null artifact_id.
-    """
-
-    # FIX (Phase 5 hardening): EvaluationContext may be EITHER direct JSON OR
-    # base64-encoded JSON (3Cloud community analysis indicates base64; MS docs
-    # confirm the field but not its encoding). The previous version called
-    # get_json_object directly, which returns NULL for every row if the value is
-    # base64 -- silently zeroing out Differentiator #3 (identity attribution).
-    # We now normalize first: if the raw value doesn't parse as JSON but does
-    # base64-decode into JSON, use the decoded form. A UDF auto-detects per-row
-    # so the pipeline works regardless of which encoding this gateway version emits.
-    def _normalize_eval_context(raw):
-        if raw is None:
-            return None
-        s = raw.strip()
-        if not s:
-            return None
-        # 1) Already JSON?
-        if s.startswith("{"):
-            return s
-        # 2) Try base64 -> JSON
-        try:
-            decoded = base64.b64decode(s, validate=True).decode(
-                "utf-8", errors="strict"
-            )
-            if decoded.strip().startswith("{"):
-                return decoded
-        except (binascii.Error, ValueError, UnicodeDecodeError):
-            pass
-        # 3) Unknown format -- return raw so get_json_object yields null, but we
-        #    keep the original for debugging in _extra/inspection.
-        return s
-
-    normalize_udf = F.udf(_normalize_eval_context, StringType())
-    df = df.withColumn("_eval_context_json", normalize_udf(F.col("EvaluationContext")))
-
-    df = df.withColumn(
-        "artifact_id",
-        F.when(
-            F.col("_eval_context_json").isNotNull(),
-            F.get_json_object(F.col("_eval_context_json"), "$.artifactId"),
-        ).otherwise(F.lit(None).cast(StringType())),
-    ).withColumn(
-        "artifact_type",
-        F.when(
-            F.col("_eval_context_json").isNotNull(),
-            F.get_json_object(F.col("_eval_context_json"), "$.artifactKind"),
-        ).otherwise(F.lit(None).cast(StringType())),
-    )
-    # [Phase 5] Confirm the actual JSON key names ($.artifactId / $.artifactKind).
-    # MS docs confirm the field carries artifactId for Fabric workloads; exact
-    # key casing/nesting is [Unverified] until inspected against real logs.
-    return df
-
-
 def add_partition_date(df, ts_col: str):
     """Add _partition_date from a timestamp column for Delta partitioning."""
     return df.withColumn("_partition_date", F.to_date(F.col(ts_col)))
@@ -465,7 +236,21 @@ def _read_staged_json(pattern, multiline=True, schema=None):
     reader = spark.read.option("multiLine", multiline).option("mode", "FAILFAST")
     if schema is not None:
         reader = reader.schema(schema)
-    return _with_file_provenance(reader.json([p for p, _ in files]), files)
+    frame = _with_file_provenance(reader.json([p for p, _ in files]), files)
+    kind = pattern.rsplit("/", 1)[-1].split("_*")[0]
+    if kind != "gateway_logs":
+        # A typed Spark read turns absent fields into nulls. Reject them before explode.
+        bad = F.expr("try_cast(CollectedAtUtc as timestamp)").isNull()
+        for field in ENVELOPES[kind]:
+            if field != "DiskInfo":  # A failed disk probe can explicitly report null.
+                bad = bad | F.col(field).isNull()
+        if not frame.where(bad).isEmpty():
+            raise ValueError(f"Invalid {kind} envelope")
+        if kind == "disk_spool":
+            raw = spark.read.option("wholetext", True).text([p for p, _ in files])
+            if not raw.where("NOT coalesce(array_contains(json_object_keys(value), 'DiskInfo'), false)").isEmpty():
+                raise ValueError("Missing DiskInfo")
+    return frame
 
 
 def ingest_gateway_logs_via_lib():
@@ -479,8 +264,6 @@ def ingest_gateway_logs_via_lib():
     Returns True if it handled ingest, False to signal the caller to fall back
     to the JSON-staged driver-side parser.
     """
-    if not _BRONZE_LIB_AVAILABLE:
-        return False
 
     handled_any = False
     sources = [
@@ -586,11 +369,10 @@ def ingest_gateway_logs():
 
     checked_headers = set()
     for row in rows:
-        raw_csv = row["RawCsvContent"]
-        log_type = row["LogType"]
-        source_file = row["SourceFileName"]
-        host = row["GatewayHostName"]
-        collected = row["CollectedAtUtc"]
+        envelope = row.asDict()
+        raw_csv = envelope.get("RawCsvContent")
+        log_type = envelope.get("LogType")
+
 
         contracts = {"QueryExecution": QUERY_EXECUTION_KNOWN_COLS, "QueryStart": QUERY_START_KNOWN_COLS,
                      "SystemCounter": SYSTEM_COUNTER_KNOWN_COLS}
@@ -602,8 +384,13 @@ def ingest_gateway_logs():
                 _emit_schema_warnings([normalized], contract, log_type)
                 checked_headers.add((log_type, header))
 
+        validate_envelope("gateway_logs", envelope)
+        source_file = row["SourceFileName"]
+        host = row["GatewayHostName"]
+        collected = row["CollectedAtUtc"]
+
         if log_type == "QueryExecution":
-            parsed = parse_csv_schema_adaptive(
+            parsed = parse_envelope_csv(
                 raw_csv,
                 QUERY_EXECUTION_KNOWN_COLS,
                 source_file,
@@ -616,7 +403,7 @@ def ingest_gateway_logs():
                 record["_landing_file_id"] = row["_landing_file_id"]
             qe_records.extend(parsed)
         elif log_type == "QueryStart":
-            parsed = parse_csv_schema_adaptive(
+            parsed = parse_envelope_csv(
                 raw_csv, QUERY_START_KNOWN_COLS, source_file, log_type, host, collected
             )
             for record in parsed:
@@ -624,7 +411,7 @@ def ingest_gateway_logs():
                 record["_landing_file_id"] = row["_landing_file_id"]
             qs_records.extend(parsed)
         elif log_type == "SystemCounter":
-            parsed = parse_csv_schema_adaptive(
+            parsed = parse_envelope_csv(
                 raw_csv,
                 SYSTEM_COUNTER_KNOWN_COLS,
                 source_file,
@@ -666,7 +453,7 @@ def ingest_gateway_logs():
             qs_df = qs_df.withColumn(
                 "QueryStartTimeUTC", F.to_timestamp(F.col("QueryStartTimeUTC"))
             )
-        qs_df = parse_evaluation_context(qs_df)
+        qs_df = add_artifact_identity(qs_df).withColumnRenamed("artifact_kind", "artifact_type")
         qs_df = add_partition_date(qs_df, "QueryStartTimeUTC")
         _write_bronze_delta(
             qs_df, "bronze_query_start", partition_cols=["_partition_date"]
@@ -972,6 +759,8 @@ def _inventory_envelopes():
         envelopes = envelopes.withColumn(field, F.from_json(as_array, f"array<struct<{ddl}>>", {"mode": "FAILFAST"}))
         if not envelopes.where(value.isNotNull() & F.col(field).isNull()).isEmpty():
             raise ValueError(f"Invalid inventory envelope: {field} must be an object or array")
+    if not envelopes.where(F.col("CollectedAtUTC").isNull() | F.col("Inventory").isNull()).isEmpty():
+        raise ValueError("Missing inventory or collection timestamp")
     return envelopes.drop("value")
 
 
@@ -1069,21 +858,8 @@ def ingest_mashup_processes():
     if df is None:
         return
 
-    for c, t in [
-        ("ProcessId", "long"),
-        ("WorkingSetMB", "double"),
-        ("PrivateBytesMB", "double"),
-        ("CpuPercent", "double"),
-        ("ThreadCount", "int"),
-        ("HandleCount", "int"),
-        ("LogicalCores", "int"),
-    ]:
-        if c in df.columns:
-            df = df.withColumn(c, F.col(c).cast(t))
-
-    df_mashup = df.withColumn(
-        "CollectedAtUTC", F.col("CollectedAtUtc").cast(TimestampType())
-    ).withColumn("_partition_date", F.to_date(F.col("CollectedAtUTC")))
+    df_mashup = type_mashup_processes(df).withColumnRenamed("CollectedAtUtc", "CollectedAtUTC")
+    df_mashup = add_partition_date(df_mashup, "CollectedAtUTC")
     _write_bronze_delta(
         df_mashup, "bronze_mashup_processes", partition_cols=["_partition_date"]
     )
@@ -1193,35 +969,35 @@ def ingest_fpm_bridge():
     [Unverified] FPM table schemas (GatewaysHeartbeat, GatewayReports-Raw) may differ
                  from the column names we expect. Validate in Phase 5.
     """
-    if not USE_FPM_BRIDGE or not FPM_EVENTHOUSE_DELTA_PATH:
+    if not USE_FPM_BRIDGE:
         return
 
     print("[INFO] FPM bridge mode: reading from Eventhouse Delta tables")
-    # TODO (Phase 5): implement FPM bridge column mapping
+    # Live schema must be verified before enabling this path.
     # Tables to bridge: GatewaysHeartbeat, GatewayReports-Raw, SystemCounters, QueryConnections
     # Map FPM column names -> our bronze schema column names
     # Key difference: FPM uses Eventhouse ingestion time column "_timestamp"; our schema uses QueryExecutionEndTimeUTC
-    print(
-        "[STUB] FPM bridge: column mapping not yet implemented. See phase4_architecture.md §1.2"
-    )
+    raise NotImplementedError("FPM gateway mapping requires a verified Eventhouse schema")
 
 
 # ── ENTRY POINT ──────────────────────────────────────────────────────────────
 # Auto-runs in a Fabric notebook (where __name__ is not "__main__"). Set
 # GATEWAYMON_AUTORUN=0 to suppress the auto-run when importing this module (tests).
 if __name__ == "__main__" or os.environ.get("GATEWAYMON_AUTORUN", "1") != "0":
-    print(
-        f"=== 01_bronze_ingest.py starting at {datetime.now(timezone.utc).isoformat()} ==="
-    )
-    ingest_collector_health()
-    ingest_gateway_logs()
-    ingest_network_metrics()
-    ingest_event_log()
-    ingest_disk_spool()
-    ingest_gateway_inventory()
-    ingest_gateway_datasources()
-    ingest_refresh_history()
-    ingest_mashup_processes()
-    if USE_FPM_BRIDGE:
-        ingest_fpm_bridge()
-    print("=== 01_bronze_ingest.py complete ===")
+    from gateway_bronze_lib import pipeline_run
+    with pipeline_run(spark, "bronze", _TABLE_FORMAT, _RUN_ID):
+        print(
+            f"=== 01_bronze_ingest.py starting at {datetime.now(timezone.utc).isoformat()} ==="
+        )
+        ingest_collector_health()
+        ingest_gateway_logs()
+        ingest_network_metrics()
+        ingest_event_log()
+        ingest_disk_spool()
+        ingest_gateway_inventory()
+        ingest_gateway_datasources()
+        ingest_refresh_history()
+        ingest_mashup_processes()
+        if USE_FPM_BRIDGE:
+            ingest_fpm_bridge()
+        print("=== 01_bronze_ingest.py complete ===")

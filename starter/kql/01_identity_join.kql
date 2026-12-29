@@ -1,131 +1,22 @@
-// =============================================================================
-// 01_identity_join.kql
-// Label: [NET-NEW]  |  v2 ceiling-breaker
-//
-// BREAKS CEILING 1 (query -> identity attribution) -- the limitation previously
-// believed permanent. The gateway QueryStart log's RequestId is byte-identical
-// to XmlaRequestId / OperationId in Fabric Workspace Monitoring's Eventhouse
-// table PowerBIDatasetsWorkspace. Joining on it yields ExecutingUser (UPN),
-// ItemId (DatasetId), ItemName, DAX text, and AS-engine CPU/duration -- the
-// exact fields the gateway CSV lacks.
-//
-// Sources:
-//   https://learn.microsoft.com/en-us/fabric/enterprise/powerbi/semantic-model-operations
-//   https://blog.crossjoin.co.uk/2024/09/01/finding-power-bi-semantic-model-refresh-operations-in-gateway-logs/
-//   https://learn.microsoft.com/en-my/fabric/fundamentals/workspace-monitoring-overview
-//
-// PREREQUISITE: Workspace Monitoring enabled on the workspace(s) hosting the
-//   semantic models that refresh through this gateway. (Mutually exclusive with
-//   Log Analytics on the same workspace -- if you use Log Analytics instead,
-//   join on the XmlaRequestId column there.)
-//
-// [Desk-verified 2026-07-01] Column names of PowerBIDatasetsWorkspace confirmed
-//   verbatim against current MS Learn docs (the semantic-model-operations page
-//   above, content dated 2025-11-20 / updated 2026-02-17): OperationId,
-//   ExecutingUser, ItemId, ItemName, WorkspaceId, CapacityId, CpuTimeMs,
-//   DurationMs, EventText all present exactly as used here. The join key is
-//   OFFICIALLY documented, not inferred -- the docs state verbatim: "OperationId
-//   ... Same as XmlaRequestId". The other half of the chain (XmlaRequestId in
-//   Log Analytics == RequestId in the gateway log) is independently corroborated
-//   by the Chris Webb / Fabric CAT post above, which quotes matching the two
-//   values directly. This is desk-verification against primary sources, not a
-//   live-tenant test -- schema can still drift by tenant/preview rollout.
-//   Phase 5 (research/phase5_validation.md, item U19 -- "Exact Workspace-
-//   Monitoring identity join") is still required before calling this
-//   [Verified]. (U11 covers a different mechanism -- the fuzzy time-window
-//   correlation in 02_silver_correlate.py -- not this file's exact
-//   RequestId == OperationId equality join.)
-//
-// [Open question for Phase 5 -- do not widen the claim without testing] The
-//   Chris Webb post states the XmlaRequestId join also covers DirectQuery
-//   ("all the events associated with a DAX query ... will all have the same
-//   XmlaRequestId"), which is in tension with this file's own
-//   [Blocked-by-platform] scoping below (his example may not be gateway-routed
-//   DirectQuery specifically -- unconfirmed either way). Have Phase 5 test
-//   DirectQuery-through-gateway explicitly rather than assuming the
-//   conservative scope is correct.
-//
-// [Blocked-by-platform] Dataflow Gen1 / Paginated Reports are NOT covered by
-//   this join regardless. It resolves the common, high-value case: Fabric
-//   semantic model refresh + query attribution (and possibly DirectQuery --
-//   see open question above).
-//
-// Note: RequestId is the same value for a given query across the gateway's
-//   QueryStart and QueryExecution log/report pairs (two stages of one query),
-//   so copying RequestId from QueryStartReport*.csv -- as QUICKSTART/PILOT
-//   instruct -- is equivalent to sourcing it from a QueryExecution report and
-//   is correct for this join, even though bronze_query_execution (not
-//   bronze_query_start) is the table referenced below.
-// =============================================================================
-
-// Assumes gateway QueryStart/QueryExecution have been landed into the same
-// Eventhouse (or are reachable via a OneLake shortcut / externaldata).
-// Here we reference them as KQL tables bronze_query_start / bronze_query_execution.
-
-//
-// ---- Core join: attach identity to every gateway query -----------------------
-//
-// [Throttled trial capacity? -- see LIVE-TENANT-FINDINGS.md, Pain #3] On a trial
-//   (throttled) Fabric capacity the full 24h x all-workspaces join can queue
-//   indefinitely or be killed before it completes. To stay under the throttle,
-//   NARROW the scan: shrink `lookback` (e.g. 15m) and set `workspace_filter` to a
-//   single workspace GUID. Both filters are pushed down BEFORE the join so the
-//   engine scans far fewer rows. An empty `workspace_filter` = all workspaces.
-let lookback = 24h;                    // narrow to 15m on a throttled trial capacity
-let workspace_filter = dynamic([]);    // e.g. dynamic(["<workspace-guid>"]) under throttle
-let gw =
-    bronze_query_execution
-    | where QueryExecutionEndTimeUTC > ago(lookback)
-    | project RequestId, GatewayObjectId, DataSource, QueryType,
-              QueryExecutionDuration, SpoolingTotalDataSize, Success, ErrorMessage,
-              QueryExecutionEndTimeUTC;
-PowerBIDatasetsWorkspace
-| where Timestamp > ago(lookback)
-| where array_length(workspace_filter) == 0 or WorkspaceId in (workspace_filter)
-| where OperationName in ("QueryEnd", "ExecutionMetrics", "RefreshEnd")
-| project Timestamp, OperationId, ExecutingUser, ItemId, ItemName,
-          WorkspaceId, CapacityId, CpuTimeMs, DurationMs,
-          EventText   // DAX/XMLA text when configured
-| join kind=inner gw on $left.OperationId == $right.RequestId
-| project
-    QueryExecutionEndTimeUTC,
-    GatewayObjectId,
-    ExecutingUser,                 // <-- WHO (breaks the ceiling)
-    ItemName, ItemId,              // <-- WHICH dataset
-    WorkspaceId, CapacityId,
-    DataSource, QueryType,
-    GatewayDurationMs = QueryExecutionDuration,
-    EngineCpuMs = CpuTimeMs,
-    EngineDurationMs = DurationMs,
-    SpooledBytes = SpoolingTotalDataSize,
-    Success, ErrorMessage,
-    RequestId = OperationId,
-    DaxText = EventText
+// Denominator is gateway execution records, including retries and unmatched rows.
+// Collapse engine events first. Reject ambiguous principals, items or workspaces.
+let lookback = 15m;
+let workspace_filter = dynamic([]);
+let ids =
+    PowerBIDatasetsWorkspace
+    | where Timestamp > ago(lookback) and isnotempty(OperationId)
+    | where OperationName in ("QueryEnd", "ExecutionMetrics", "RefreshEnd")
+    | summarize users=make_set_if(ExecutingUser,isnotempty(ExecutingUser),2),
+                items=make_set_if(ItemId,isnotempty(ItemId),2),
+                spaces=make_set_if(WorkspaceId,isnotempty(WorkspaceId),2),
+                pairs=countif(isnotempty(ExecutingUser) and isnotempty(ItemId) and isnotempty(WorkspaceId))
+        by OperationId
+    | where pairs > 0 and array_length(users)==1 and array_length(items)==1 and array_length(spaces)==1
+    | project OperationId, Principal=tostring(users[0]), ItemId=tostring(items[0]), WorkspaceId=tostring(spaces[0])
+    | where array_length(workspace_filter)==0 or WorkspaceId in (workspace_filter);
+bronze_query_execution
+| where QueryExecutionEndTimeUTC > ago(lookback)
+| join kind=inner ids on $left.RequestId == $right.OperationId
+| project QueryExecutionEndTimeUTC, GatewayObjectId, RequestId, QueryTrackingId,
+          WorkspaceId, ItemId, QueryType, GatewayDurationMs=QueryExecutionDuration, Success
 | order by QueryExecutionEndTimeUTC desc
-
-//
-// ---- Fallback (no Workspace Monitoring): EvaluationContext datasetId ----------
-// The gateway QueryStart log's EvaluationContext already carries datasetId for
-// Fabric Semantic Model / Dataflow Gen2 / Power Platform workloads. Use this when
-// Workspace Monitoring is unavailable. Gives dataset (not user).
-// Source: https://learn.microsoft.com/en-us/data-integration/gateway/service-gateway-performance
-//
-// bronze_query_start
-// | where QueryStartTimeUTC > ago(24h) and isnotempty(EvaluationContext)
-// | extend ctx = parse_json(EvaluationContext)
-// | project RequestId, QueryTrackingId,
-//           DatasetId = tostring(ctx.artifactId),
-//           ArtifactKind = tostring(ctx.artifactKind),
-//           QueryStartTimeUTC
-
-//
-// ---- Rollups this unlocks ----------------------------------------------------
-//
-// Top offending users by gateway load:
-// <core join above> | summarize TotalGwMs=sum(GatewayDurationMs), Queries=count() by ExecutingUser | top 20 by TotalGwMs
-//
-// Top datasets by spool pressure:
-// <core join above> | summarize SpooledGB=sum(SpooledBytes)/1073741824.0 by ItemName | top 20 by SpooledGB
-//
-// Failed queries WITH owner (the thing operators have wanted for years):
-// <core join above> | where not(Success) | project QueryExecutionEndTimeUTC, ExecutingUser, ItemName, DataSource, ErrorMessage

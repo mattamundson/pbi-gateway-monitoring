@@ -1,6 +1,6 @@
 # Gateway and tenant report
 
-The [Nexus project](Nexus_Gateway_Observatory.pbip) contains a 12-page design,
+The [Nexus project](Nexus_Gateway_Observatory.pbip) contains a 20-page design,
 a generated semantic model and a [measure catalog](../semantic-model/measures.dax).
 The report JSON contains layout and field hints. The hints describe intended
 bindings. Desktop rendering, DAX evaluation, Direct Lake connections and

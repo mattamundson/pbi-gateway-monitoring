@@ -1,26 +1,11 @@
-// =============================================================================
-// 02_anomaly_forecast.kql
-// Label: [NET-NEW]  |  v2 intelligence layer (Detect + Predict)
-//
-// Replaces static CPU/spool/duration thresholds with seasonality-aware anomaly
-// detection and forward forecasting -- moving the tool from "gateway went
-// offline" to "this gateway will saturate in ~2 hours."
-//
-// All functions are native KQL, no external dependencies, [Feasible-now] in
-// Fabric Eventhouse.
-// Sources:
-//   https://learn.microsoft.com/en-us/kusto/query/anomaly-detection?view=microsoft-fabric
-//   https://learn.microsoft.com/en-us/kusto/query/time-series-analysis?view=microsoft-fabric
-//
-// [Unverified] Column/table names (bronze_system_counter, SystemCPUPercent,
-//   CounterTimeUTC, etc.) per the project schema; confirm in Phase 5.
-// =============================================================================
-
-// ---- 1. Per-gateway CPU anomalies (seasonal, last 7 days, 5-min grain) -------
+// CPU anomalies, evaluated on completed bins only. Suppress series with missing telemetry.
+// Spool forecasting is a separate query in 05_spool_forecast.kql.
+let cutoff = bin(now(), 5m);
 bronze_system_counter
-| make-series CpuPct = avg(SystemCPUPercent) default=0
-    on CounterTimeUTC from ago(7d) to now() step 5m
+| make-series CpuPct = avg(SystemCPUPercent) default=-1.0
+    on CounterTimeUTC from cutoff-7d to cutoff step 5m
     by GatewayObjectId
+| where array_index_of(CpuPct, -1.0) == -1
 | extend (Anomalies, AnomalyScore, Baseline) =
     series_decompose_anomalies(CpuPct, 1.5, -1, 'linefit')
 | mv-expand CounterTimeUTC to typeof(datetime),
@@ -38,7 +23,7 @@ bronze_system_counter
 //
 // let danger_floor_gb = 10.0;
 // bronze_disk_spool
-// | make-series FreeGB = avg(FreeSpaceBytes)/1073741824.0 default=0
+// | make-series FreeGB = avg(FreeSpaceBytes)/1073741824.0 default=-1.0
 //     on CollectedAtUTC from ago(3d) to now() step 5m
 //     by GatewayHostName
 // | extend Forecast = series_decompose_forecast(FreeGB, 24)
@@ -51,7 +36,7 @@ bronze_system_counter
 // network regression before it becomes a failure.
 //
 // bronze_query_execution
-// | make-series P95 = percentile(QueryExecutionDuration, 95) default=0
+// | make-series P95 = percentile(QueryExecutionDuration, 95) default=-1.0
 //     on QueryExecutionEndTimeUTC from ago(14d) to now() step 1h
 //     by DataSource
 // | extend (Anom, Score, Base) = series_decompose_anomalies(P95, 2.0, -1, 'linefit')

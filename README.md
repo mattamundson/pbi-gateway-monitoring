@@ -10,6 +10,8 @@ PowerShell collectors stage data for a PySpark pipeline. Delta Lake stores query
 
 **Validation scope.** The [engineering review](docs/ENGINEERING-REVIEW.md) covers Spark and Delta regressions with synthetic data. The [Windows job](https://github.com/mattamundson/pbi-gateway-monitoring/actions/runs/52457577186/job/162613628393) verified pinned module imports and ran 100 collector tests. Service calls in those tests use mocks. Production migration and live Fabric acceptance remain open. The [tenant findings](LIVE-TENANT-FINDINGS.md) describe earlier pilot observations. Live identity match rates remain unknown.
 
+For a second review path, run `python -S starter/operations/shadow.py simulate`. It exercises the seven enabled rule predicates against synthetic observations and prints the first simulated detection for each. Review the [offline acceptance guide](docs/OFFLINE-ACCEPTANCE.md), [50-task ledger](docs/TASKLIST.md) and [deployment gates](VALIDATED.md) before using real data.
+
 ## Trace a failure
 
 In the [triage regression](starter/tests/test_gateway_regressions.py), two failed queries on `host-a` share request `req`. The refresh record appears twice. Windows reports event 101 on `host-b` at the first failure time and event 202 on `host-a` midway between the two failures, 15 seconds from each.
@@ -80,7 +82,7 @@ flowchart LR
 - **Late Windows events.** The [event collector](starter/collectors/Collect-EventLog.ps1) rereads a bounded overlap (15 minutes by default), remembers event identities and journals pending publication. Records outside the overlap can be missed. Review legacy checkpoints and existing Bronze schemas before migration.
 - **Missing data.** Set `GATEWAYMON_EXPECTED_HOSTS` to a comma-separated roster to detect wholly silent hosts. Health defaults to a 60-minute freshness limit (`GATEWAYMON_COLLECTOR_MAX_AGE_MINUTES`) and two minutes of allowed clock skew (`GATEWAYMON_CLOCK_SKEW_MINUTES`). Each listed host is expected to run every collector. An incomplete inventory has an unknown count, distinct from an observed zero.
 - **Attribution.** [Network metrics](starter/collectors/Collect-NetworkMetrics.ps1) measure host traffic. Per-query bytes cannot be inferred. The [KQL identity join](starter/kql/01_identity_join.kql) compares gateway `RequestId` with Workspace Monitoring `OperationId`. Validate coverage by workload before drawing user-level conclusions. See the [design notes](docs/TECHNIQUE-query-identity-attribution.md) and [Microsoft reference](https://learn.microsoft.com/en-us/fabric/enterprise/powerbi/semantic-model-operations).
-- **Operations.** The [engineering runbook](docs/ENGINEERING-REVIEW.md) covers recovery, retention and validation evidence. The [CSV helper](starter/notebooks/gateway_bronze_lib.py) and Bronze notebook have separate parsing paths, so verify schema changes against both. Review [enterprise readiness](docs/ENTERPRISE-READINESS.md) before collecting user identities or retaining diagnostic data.
+- **Operations.** The [engineering runbook](docs/ENGINEERING-REVIEW.md) covers recovery, retention and validation evidence. The [shared library](starter/notebooks/gateway_bronze_lib.py) supports both distributed raw CSV and collector JSON envelopes. Verify schema changes on both paths. Read [data handling](docs/SECURITY-PRIVACY.md) before staging diagnostics. Review [enterprise readiness](docs/ENTERPRISE-READINESS.md) before collecting user identities or retaining diagnostic data.
 
 <a id="quickstart--fork-then-validate-in-30-min"></a>
 

@@ -1,3 +1,5 @@
+> Historical design proposal. For implemented controls and outstanding work see [privacy review](SECURITY-PRIVACY.md), [validation gates](../VALIDATED.md) and [task ledger](TASKLIST.md).
+
 # Enterprise Readiness — what a Fortune 500 gates on
 
 **Purpose.** `PRODUCTIZATION.md` answers "is this a product?"; `MVP-ROADMAP.md` answers "does it

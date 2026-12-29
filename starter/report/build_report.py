@@ -31,7 +31,7 @@ INFO = "#4C8DFF"
 GRID = "#243B47"
 TEXT = "#E8F1F2"
 
-# ---- 12 pages: (display, job-to-be-done, [ (visualType, title, measure/field) ... ]) ----
+# ---- Page definitions: (display, job-to-be-done, [ (visualType, title, measure/field) ... ]) ----
 PAGES = [
     ("Executive Cockpit", "Is anything on fire right now?", [
         ("card", "Open Risks", "[Open Risk Count]"),
@@ -91,7 +91,7 @@ PAGES = [
         ("card", "Failures w/ OS Event", "[Failures With OS Event]"),
         ("lineChart", "Error Rate Trend", "[Gateway Error Rate %] by Date"),
         ("clusteredBarChart", "Failure Layer", "count by failure_layer"),
-        ("matrix", "Triage Detail", "DataSource x ErrorMessage x layer x confidence"),
+        ("matrix", "Triage Detail", "silver_triage[failure_layer] by silver_triage[triage_confidence]"),
     ]),
     ("Capacity & Spool", "Are we running out of disk or CPU?", [
         ("card", "Avg CPU %", "[Avg Gateway CPU %]"),
@@ -132,6 +132,54 @@ PAGES = [
         ("clusteredBarChart", "Failures by Dataset", "[Refresh Failure Count] by DatasetName"),
         ("columnChart", "Duration Distribution", "[Avg Refresh Duration (min)] by DatasetName"),
         ("matrix", "Refresh Detail", "Workspace x Dataset x Status x Duration"),
+    ]),
+    ("Logs Explorer", "Which failure layers warrant a restricted log review?", [
+        ("card", "Failures with OS evidence", "[Failures With OS Event]"),
+        ("card", "Triage coverage", "[Triage Coverage %]"),
+        ("matrix", "Layer and confidence", "silver_triage[failure_layer] by silver_triage[triage_confidence]"),
+        ("columnChart", "OS evidence by day", "[Failures With OS Event] by silver_triage[_partition_date]"),
+    ]),
+    ("Mashups Logs", "Which host groups exceeded their memory threshold?", [
+        ("card", "Runaway groups", "[Runaway Mashup Groups]"),
+        ("matrix", "Host summary", "gold_mashup_health[HostName] by gold_mashup_health[runaway_container]"),
+        ("clusteredBarChart", "Peak working set by host", "[Peak Mashup Working Set (MB)] by gold_mashup_health[HostName]"),
+    ]),
+    ("Requests", "Which tracking IDs belong to this request?", [
+        ("card", "Execution count", "[Execution Count]"),
+        ("matrix", "Execution detail", "silver_identity_attribution[RequestId] by silver_identity_attribution[QueryTrackingId]"),
+        ("clusteredBarChart", "Execution duration by type", "[Avg Query Duration (ms)] by silver_identity_attribution[QueryType]"),
+    ]),
+    ("Counters Deep-Dive", "Are CPU and network pressure occurring on the same gateway?", [
+        ("card", "System minus gateway CPU", "[System CPU - Gateway CPU Gap %]"),
+        ("card", "Relay latency p95", "[Network Latency P95 (ms)]"),
+        ("matrix", "Memory by node", "[Avg Gateway Mem (MB)] by gold_gateway_health[GatewayObjectId]"),
+        ("scatterChart", "CPU and network", "[Avg Gateway CPU %] vs [Network Utilization %] by gold_gateway_health[GatewayObjectId]"),
+    ]),
+    ("Gateway Profile", "Which version and current cluster should an operator check?", [
+        ("card", "Status for selected node", "[Gateway Status]"),
+        ("card", "Heartbeat age", "[Heartbeat Age (minutes)]"),
+        ("matrix", "Current fleet", "gold_dim_gateway[GatewayClusterName] by gold_dim_gateway[GatewayNodeName] by gold_dim_gateway[Version]"),
+    ]),
+    ("Alerting State", "Which current threshold breaches need investigation?", [
+        ("card", "Offline", "[Nodes Offline]"),
+        ("card", "Critical spool", "[Critical Spool Nodes]"),
+        ("card", "Saturated", "[Saturated Nodes]"),
+        ("card", "Datasource errors", "[Datasources In Error]"),
+        ("textbox", "Interpretation", "Snapshot conditions only. Verify alert history separately."),
+        ("matrix", "Risk by gateway", "[Gateway Status] by gold_dim_gateway[GatewayNodeName]"),
+    ]),
+    ("Trends", "How did volume and errors change across the selected dates?", [
+        ("card", "Days selected", "[NumberDays]"),
+        ("card", "Starting date", "[SinceDate]"),
+        ("lineChart", "Daily volume", "[Total Queries] by gold_query_performance[_partition_date]"),
+        ("lineChart", "Daily error rate", "[Gateway Error Rate %] by gold_query_performance[_partition_date]"),
+    ]),
+    ("Attribution Gaps", "Which executions have direct, inferred or missing evidence?", [
+        ("card", "Direct context", "[Attribution % Evaluation Context]"),
+        ("card", "Time window", "[Attribution % Fuzzy Time Window]"),
+        ("card", "No attribution", "[Attribution % Unattributed]"),
+        ("textbox", "Separate pilot metrics", "Workspace identity rate and routed-item eligibility require pilot evidence."),
+        ("matrix", "Confidence by query type", "silver_identity_attribution[attribution_confidence] by silver_identity_attribution[QueryType]"),
     ]),
     ("About · Lineage & Honesty", "What is this, and how much do we trust it?", [
         ("textbox", "Data lineage", "collector -> bronze -> silver -> gold -> page map"),
@@ -210,7 +258,7 @@ def main():
     report = {
         "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/pbir/definition/report/1.0.0/schema.json",
         "name": "Nexus Gateway & Fabric Observatory",
-        "_label": "[NET-NEW] enhanced report — 12 pages, gateway depth + tenant breadth",
+        "_label": f"Design scaffold • {len(PAGES)} pages",
         "_honesty_note": "Design scaffold with field hints. Desktop binding and rendering remain unverified. No PBIX emitted (Desktop/Fabric-only). Tenant pages render empty until the tenant-extract pipeline lands gold_capacities/activities/inventory/refreshables.",
         "version": "5.0",
         "themeCollection": {"baseTheme": {"name": "nexus_theme", "reportVersionAtImport": "5.0", "type": "SharedResources"}},

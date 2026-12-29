@@ -479,69 +479,48 @@ def build_silver_identity_attribution():
     if silver_qe is None:
         return
 
-    # Method 1: EvaluationContext attribution (most reliable)
-    qe_with_artifact = silver_qe.select(
-        "RequestId",
-        "QueryTrackingId",
-        "GatewayObjectId",
-        "QueryStartTimeUTC",
-        "QueryExecutionEndTimeUTC",
-        "DataSource",
-        "QueryType",
-        "QueryExecutionDuration",
-        "Success",
-        "artifact_id",
-        "artifact_type",
+    keys = ["RequestId", "QueryTrackingId"]
+    queries = silver_qe.select(
+        *keys, "GatewayObjectId", "QueryStartTimeUTC", "QueryExecutionEndTimeUTC",
+        "DataSource", "QueryType", "QueryExecutionDuration", "Success",
+        "artifact_id", "artifact_type",
     )
-
-    eval_context_attr = (
-        qe_with_artifact.filter(F.col("artifact_id").isNotNull())
-        .withColumn("attribution_confidence", F.lit("EVALUATION_CONTEXT"))
-        .withColumn(
-            "attribution_method_note",
-            F.lit(
-                "Fabric workload: artifactId from QueryStart.EvaluationContext (reliable for Fabric workloads only)"
-            ),
-        )
-    )
-
-    # Method 2: Activity Events time-window join (FUZZY)
-    # [NET-NEW] No existing tool implements this join.
-    # Activity Events REST API: GET /v1.0/myorg/admin/activityevents?startDateTime=...&endDateTime=...
-    # [STUB] Activity Events ingestion is not implemented here.
-    # In Phase 5: ingest Activity Events to bronze_activity_events Delta table,
-    # then join here on RequestId and ±ATTRIBUTION_TIME_WINDOW_SECS.
-    # For now, emit a placeholder column showing the join would happen here.
-
-    unattributed = qe_with_artifact.filter(F.col("artifact_id").isNull())
-
-    # TODO (Phase 5 / v3): join unattributed against bronze_activity_events
-    # activity_df = read_bronze("bronze_activity_events")
-    # if activity_df is not None:
-    #     fuzzy_join = unattributed.alias("qe").join(
-    #         activity_df.alias("ae"),
-    #         (F.col("qe.RequestId") == F.col("ae.RequestId")) |
-    #         (F.abs(F.unix_timestamp("qe.QueryStartTimeUTC") - F.unix_timestamp("ae.CreationTime"))
-    #          <= ATTRIBUTION_TIME_WINDOW_SECS),
-    #         how="left"
-    #     ) ...
-
-    # For now: mark as UNATTRIBUTED with explanation
-    unattributed_with_label = unattributed.withColumn(
-        "attribution_confidence", F.lit("UNATTRIBUTED")
-    ).withColumn(
-        "attribution_method_note",
-        F.lit(
-            "No EvaluationContext available. "
-            "May be Dataflow Gen1, Paginated Report, or DirectQuery session. "
-            "Activity Events join not yet implemented (v3). "
-            "See: https://learn.microsoft.com/en-us/data-integration/gateway/service-gateway-performance"
-        ),
-    )
-
-    # Union with strong label comment
+    # T6. Never join on time alone. Prefer EvaluationContext. Treat two
+    # different targets at the same minimum distance as ambiguous.
+    missing = F.coalesce(F.trim(F.col("artifact_id")), F.lit("")) == ""
+    events = read_bronze("bronze_activity_events")
+    if events is not None and {"RequestId", "CreationTime", "DatasetId"} <= set(events.columns):
+        if "_mock" in events.columns:
+            events = events.where(F.col("_mock") == False)
+        events = (events.select(
+            F.col("RequestId").alias("_request"), F.trim("DatasetId").alias("_dataset"),
+            F.expr("try_cast(CreationTime AS timestamp)").alias("_event_time"))
+            .filter("length(trim(_request)) > 0 AND length(_dataset) > 0 AND _event_time IS NOT NULL"))
+        candidates = (queries.filter(missing & F.col("QueryStartTimeUTC").isNotNull())
+                      .select(*keys, "QueryStartTimeUTC")
+                      .join(events, F.col("RequestId") == F.col("_request"), "inner")
+                      .withColumn("_gap", F.abs(F.expr("unix_micros(QueryStartTimeUTC) - unix_micros(_event_time)")))
+                      .where(F.col("_gap") <= ATTRIBUTION_TIME_WINDOW_SECS * 1_000_000))
+        winners = (candidates.withColumn("_nearest", F.min("_gap").over(Window.partitionBy(*keys)))
+                   .where("_gap = _nearest").groupBy(*keys)
+                   .agg(F.min("_dataset").alias("_candidate"), F.max("_dataset").alias("_other")))
+        queries = queries.join(winners, keys, "left")
+    else:
+        # Some event types have no request or dataset fields.
+        queries = queries.withColumn("_candidate", F.lit(None).cast("string")).withColumn(
+            "_other", F.lit(None).cast("string"))
+    unique = F.col("_candidate") == F.col("_other")
     attribution = (
-        eval_context_attr.unionByName(unattributed_with_label, allowMissingColumns=True)
+        queries.withColumn("attribution_confidence",
+            F.when(~missing, "EVALUATION_CONTEXT").when(unique, "FUZZY_TIME_WINDOW").otherwise("UNATTRIBUTED"))
+        .withColumn("attribution_method_note",
+            F.when(~missing, "QueryStart.EvaluationContext")
+            .when(unique, "Same RequestId and unique nearest activity dataset within 60 seconds of start")
+            .when(F.col("_candidate").isNotNull(), "Ambiguous nearest activity datasets")
+            .otherwise("No eligible activity match"))
+        .withColumn("artifact_type", F.when(~missing, F.col("artifact_type")).when(unique, "SemanticModel"))
+        .withColumn("artifact_id", F.when(~missing, F.col("artifact_id")).when(unique, F.col("_candidate")))
+        .drop("_candidate", "_other")
         .withColumn(
             "_attribution_disclaimer",
             F.lit(
@@ -680,11 +659,13 @@ def build_silver_network_correlated():
 # this module to call build_* directly, and set GATEWAYMON_AUTORUN=0 to suppress
 # the auto-run so importing does not execute the pipeline against Fabric paths.
 if __name__ == "__main__" or os.environ.get("GATEWAYMON_AUTORUN", "1") != "0":
-    print(
-        f"=== 02_silver_correlate.py starting at {datetime.now(timezone.utc).isoformat()} ==="
-    )
-    build_silver_query_execution()
-    build_silver_triage()
-    build_silver_identity_attribution()
-    build_silver_network_correlated()
-    print("=== 02_silver_correlate.py complete ===")
+    from gateway_bronze_lib import pipeline_run
+    with pipeline_run(spark, "silver", _TABLE_FORMAT):
+        print(
+            f"=== 02_silver_correlate.py starting at {datetime.now(timezone.utc).isoformat()} ==="
+        )
+        build_silver_query_execution()
+        build_silver_triage()
+        build_silver_identity_attribution()
+        build_silver_network_correlated()
+        print("=== 02_silver_correlate.py complete ===")

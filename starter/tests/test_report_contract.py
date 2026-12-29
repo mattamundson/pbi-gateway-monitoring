@@ -1,5 +1,6 @@
 """[NET-NEW] Offline checks for generated report assets, keys and DAX references."""
 import importlib.util
+from graphlib import TopologicalSorter, CycleError
 from pathlib import Path
 import re
 import shutil
@@ -44,6 +45,36 @@ class ReportContract(unittest.TestCase):
         self.assertIn("entityName: gold_dim_gateway_current",
                       model.table_tmdl("gold_dim_gateway", model.SCHEMA["gold_dim_gateway"]))
 
+    def test_layout_bounds_and_overlap(self):
+        report = load("build_report")
+        self.assertEqual(len(set(d for d, _, _ in report.PAGES)), len(report.PAGES))
+        for name, job, visuals in report.PAGES:
+            page = report.build_page(name, job, visuals)
+            previous = []
+            for v in page["visualContainers"]:
+                x, y = v["x"], v["y"]
+                right, bottom = x + v["width"], y + v["height"]
+                self.assertTrue(0 <= x < right <= page["width"] and 0 <= y < bottom <= page["height"], name)
+                for a,b,c,d in previous:
+                    self.assertTrue(right <= a or bottom <= b or x >= c or y >= d, name)
+                previous.append((x,y,right,bottom))
+
+    def test_measure_dependencies(self):
+        def checked(dax):
+            chunks = re.split(r"^\[([^\]]+)\]\s*:=", re.sub(r"//.*", "", dax), flags=re.M)
+            graph = {}
+            for name, expr in zip(chunks[1::2], chunks[2::2]):
+                self.assertNotIn(name, graph)
+                graph[name] = set(re.findall(r"(?<![\w'])\[([^\]]+)\]",expr))
+            for name, refs in graph.items():
+                self.assertFalse(refs - graph.keys(), (name, refs - graph.keys()))
+            return tuple(TopologicalSorter(graph).static_order())
+        self.assertTrue(checked((STARTER / "semantic-model/measures.dax").read_text(encoding="utf-8")))
+        with self.assertRaises(CycleError):
+            checked("[A] := [B]\n[B] := [A]")
+        with self.assertRaises(AssertionError):
+            checked("[A] := [Missing]")
+
     def test_measure_references(self):
         dax = (STARTER / "semantic-model/measures.dax").read_text(encoding="utf-8")
         dax = re.sub(r"//.*", "", dax)
@@ -53,6 +84,8 @@ class ReportContract(unittest.TestCase):
         for page, _, visuals in load("build_report").PAGES:
             for visual, _, hint in visuals:
                 if visual != "textbox":
+                    for table, col in re.findall(r"\b((?:gold|silver)_\w+)\[([^\]]+)\]", hint):
+                        self.assertIn(col, dict(model.SCHEMA[table]), page)
                     for name in re.findall(r"(?<!\w)\[([^\]]+)\]", hint):
                         self.assertIn(name, names, page)
 

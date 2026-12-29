@@ -1,0 +1,57 @@
+{
+  "common": [
+    "CollectedAtUtc"
+  ],
+  "envelopes": {
+    "gateway_logs": [
+      "SourceFileName",
+      "LogType",
+      "GatewayHostName",
+      "RawCsvContent"
+    ],
+    "network_metrics": [
+      "GatewayHostName",
+      "NicMetrics"
+    ],
+    "event_log": [
+      "GatewayHostName",
+      "Events"
+    ],
+    "disk_spool": [
+      "GatewayHostName",
+      "DiskInfo"
+    ],
+    "gateway_inventory": [
+      "Inventory"
+    ],
+    "refresh_history": [
+      "RefreshRecords"
+    ],
+    "MashupProcesses": [
+      "HostName",
+      "ProcessId"
+    ],
+    "collector_health": [
+      "CollectorName",
+      "GatewayHostName",
+      "Status"
+    ]
+  },
+  "headers": {
+    "QueryExecution": [
+      "RequestId",
+      "QueryTrackingId",
+      "QueryExecutionEndTimeUTC"
+    ],
+    "QueryStart": [
+      "RequestId",
+      "QueryTrackingId",
+      "QueryStartTimeUTC"
+    ],
+    "SystemCounter": [
+      "GatewayObjectId",
+      "CounterTimeUTC"
+    ],
+    "QueryAggregation": []
+  }
+}

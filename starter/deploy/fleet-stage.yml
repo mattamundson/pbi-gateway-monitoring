@@ -1,0 +1,37 @@
+---
+# Render the manifest from this checkout. Run with --check before any real rollout.
+- name: Stage a verified side-by-side collector bundle without activating it
+  hosts: gateway_pilot
+  serial: 1
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    plan: "{{ lookup('file', manifest_path) | from_json }}"
+    target: 'C:\GatewayMonitor\releases\{{ plan.version }}'
+  tasks:
+    - name: Require an inventoried host and a safe version
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname in plan.hosts
+          - plan.version is match('^[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.]+)?$')
+    - name: Prepare a separate staging tree
+      ansible.windows.win_file:
+        path: '{{ target }}\{{ item }}'
+        state: directory
+      loop: [collectors, config]
+    - name: Stage scripts and pinned module manifest
+      ansible.windows.win_copy:
+        src: "{{ playbook_dir }}/../{{ item }}"
+        dest: '{{ target }}\{{ item | replace("/", "\\") }}'
+        force: false
+      loop: "{{ plan.files.keys() | list }}"
+      when: item is match('^(collectors/[A-Za-z0-9-]+\.ps1|config/collector-modules\.json)$')
+    - name: Read back digests from the staged release
+      ansible.windows.win_stat:
+        path: '{{ target }}\{{ item | replace("/", "\\") }}'
+        get_checksum: true
+        checksum_algorithm: sha256
+      loop: "{{ plan.files.keys() | list }}"
+      register: staged
+      failed_when: staged.stat.checksum | default('') != plan.files[item]
+      when: not ansible_check_mode and item is match('^(collectors/[A-Za-z0-9-]+\.ps1|config/collector-modules\.json)$')

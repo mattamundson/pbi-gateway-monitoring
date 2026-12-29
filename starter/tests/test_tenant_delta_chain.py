@@ -46,6 +46,12 @@ class TenantDeltaChain(unittest.TestCase):
                 self.assertEqual(bridge.run({}), 60)
                 self.assertEqual(spark.table("gold_capacities").count(), 60)
                 self.assertEqual(dict(spark.table("gold_capacities").dtypes)["_partition_date"], "date")
+                # Local Delta adapter contract. No assumption of access to a real Eventhouse.
+                path = tmp + "/fpm"
+                spark.createDataFrame([("c", "C", "east", "F2", "2026-07-01", v) for v in (2.0, 3.0)],
+                    "CapacityId string, CapacityName string, Region string, Sku string, Date string, CuSeconds double"
+                ).write.format("delta").save(path)
+                self.assertEqual(bridge.bridge_fpm_eventhouse(path)[0]["cu_seconds"], 5.0)
                 bridge._write_gold([])
                 self.assertEqual(spark.table("gold_capacities").count(), 0)
             finally:
@@ -79,6 +85,7 @@ class TenantDeltaChain(unittest.TestCase):
                                                      "gold_refreshables": 6})
                 self.assertEqual(spark.table("gold_inventory").count(), 4)
                 self.assertEqual(spark.table("gold_activities").count(), 24)
+                self.assertEqual(spark.table("gold_activities").where("UserId LIKE '%@%'").count(), 0)
                 self.assertEqual(spark.table("gold_refreshables").count(), 6)
                 self.assertEqual(dict(spark.table("gold_activities").dtypes)["ActivityDate"], "timestamp")
                 self.assertEqual(dict(spark.table("gold_refreshables").dtypes)["RefreshDate"], "timestamp")
