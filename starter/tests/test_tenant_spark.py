@@ -9,7 +9,7 @@ local Spark engine (not the Spark-free mock in test_tenant_extract.py):
   2. build_silver_network_correlated-style nearest-match dedup: prove a 1-query x
      many-NIC-sample window join collapses to ONE row (U15), using real Window fns.
 
-Requires: pyspark, delta-spark, Java 17. Skips gracefully if Spark can't start.
+Requires: pyspark, delta-spark, Java 17. CI requires actual Delta execution.
 Run:  python starter/tests/test_tenant_spark.py
 """
 import os
@@ -34,8 +34,8 @@ def main():
         from pyspark.sql.window import Window
         import importlib.util
     except Exception as e:  # noqa: BLE001
-        print(f"[SKIP] PySpark unavailable: {e}")
-        return 0
+        print(f"[FAIL] PySpark unavailable: {e}")
+        return 1
 
     # Build the (possibly Delta-enabled) session FIRST, before importing the
     # tenant notebooks below -- both 00_tenant_extract.py and
@@ -70,10 +70,12 @@ def main():
             spark = configure_spark_with_delta_pip(delta_builder).getOrCreate()
             _have_delta = True
         except Exception:  # noqa: BLE001
+            if os.environ.get("CI", "").lower() == "true":
+                raise
             spark = builder.getOrCreate()
     except Exception as e:  # noqa: BLE001
-        print(f"[SKIP] Spark session could not start: {e}")
-        return 0
+        print(f"[FAIL] Spark session could not start: {e}")
+        return 1
     spark.sparkContext.setLogLevel("ERROR")
 
     # Load the tenant transform module (pure-Python fns are Spark-independent, but
@@ -141,6 +143,11 @@ def main():
         check("good numeric parses, not flagged", _v == 3.14 and _ok is True)
         _v, _ok = _bi._cast_value("", _dbl)
         check("empty is legitimate null, not flagged", _v is None and _ok is True)
+        check("null sentinel is valid", _bi._cast_value("null", _dbl) == (None, True))
+        from pyspark.sql.types import BooleanType
+        for token, expected in [(" TRUE ", (True, True)), ("no", (False, True)),
+                                ("unknown", (None, False)), ("", (None, True))]:
+            check(f"Success token {token!r}", _bi._cast_value(token, BooleanType()) == expected)
     except Exception as e:  # noqa: BLE001
         check(f"U14 cast checks loadable ({e})", False)
 
@@ -164,6 +171,47 @@ def main():
     check(f"Stored {fmt} version history survives an update and replay",
           history == [("v1", start, upgrade, False), ("v2", upgrade, None, True)])
 
+    current = spark.read.format(fmt).load(os.path.join(tables, "gold_dim_gateway_current"))
+    check("Report sees one current gateway after replay", [(r.GatewayObjectId, r.Version, r.status_current)
+          for r in current.collect()] == [("one", "v2", "Live")])
+    from pathlib import Path
+    model_dir = Path(HERE).parent / "report/Nexus_Gateway_Observatory.Dataset/definition"
+    binding = (model_dir / "tables/gold_dim_gateway.tmdl").read_text()
+    check("Direct Lake binds the current entity and all of its source columns",
+          "entityName: gold_dim_gateway_current" in binding and all(
+              line.split(": ", 1)[1] in current.columns for line in binding.splitlines() if "sourceColumn: " in line))
+
+    # A 10:15 evaluation includes 10:03, excludes the still-open 10:15 window,
+    # and absorbs a late sixth failure when the same cutoff is replayed.
+    from datetime import timedelta
+    origin = datetime(2026, 7, 2, 10)
+    at = lambda minutes: origin + timedelta(minutes=minutes)
+    qs = "GatewayObjectId string, QueryExecutionEndTimeUTC timestamp, Success boolean, QueryExecutionDuration long"
+    query_path = os.path.join(tables, "silver_query_execution")
+    def add_queries(rows):
+        spark.createDataFrame(rows, qs).write.format(fmt).mode("append").save(query_path)
+    def windows():
+        return spark.read.format(fmt).load(os.path.join(tables, "gold_gateway_query_windows")).orderBy("window_start_utc").collect()
+    add_queries([("one", at(3), k >= 5, 10) for k in range(20)] + [("one", at(5), True, 11), ("one", at(15), False, 12)])
+    gold.build_gold_query_windows(as_of=at(15))
+    check("First late-scheduled run captures the earlier failure window and exact-boundary query",
+          [(r.window_start_utc, r.query_count_5min, r.error_rate_pct) for r in windows()] ==
+          [(at(0), 20, 25.0), (at(5), 1, 0.0)])
+    add_queries([("one", at(4), False, 10)])
+    gold.build_gold_query_windows(as_of=at(15))
+    gold.build_gold_query_windows(as_of=at(15))
+    check("Late event corrects a closed window without duplicate windows on replay",
+          [(r.query_count_5min, r.error_count_5min, r.error_rate_pct) for r in windows()] ==
+          [(21, 6, 28.57), (1, 0, 0.0)])
+
+    ms = "GatewayObjectId string, HostName string, CollectedAtUTC timestamp, WorkingSetMB double, CpuPercent double, ProcessId long, IsMashupContainer boolean"
+    spark.createDataFrame([("one", "host", at(0), 7000., 3., 1, True),
+                           ("one", "host", at(4), 100., 2., 2, True)], ms).write.format(fmt).save(os.path.join(tables, "bronze_mashup_processes"))
+    def mashup_at(minutes):
+        gold.build_gold_mashup_health(as_of=at(minutes))
+        return spark.read.format(fmt).load(os.path.join(tables, "gold_mashup_health")).collect()
+    check("A memory spike clears on recovery and an expired sample ages out",
+          mashup_at(1)[0].runaway_container and not mashup_at(5)[0].runaway_container and mashup_at(20) == [])
     spark.stop()
     if FAILS:
         print(f"\nRESULT: {len(FAILS)} FAILED: {FAILS}")

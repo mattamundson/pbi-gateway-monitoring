@@ -5,11 +5,20 @@ on:
     paths:
       - 'starter/**'
       - 'requirements-dev.txt'
+      - 'docs/roadmap_tasks.json'
+      - 'docs/TASKLIST.md'
+      - 'scripts/render_tasklist.py'
+      - 'scripts/run_local_checks.py'
       - '.github/workflows/tests.yml'
   pull_request:
     paths:
       - 'starter/**'
       - 'requirements-dev.txt'
+      - 'docs/roadmap_tasks.json'
+      - 'docs/TASKLIST.md'
+      - 'scripts/render_tasklist.py'
+      - 'scripts/run_local_checks.py'
+      - '.github/workflows/tests.yml'
   workflow_dispatch:
 
 jobs:
@@ -25,14 +34,25 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Verify repository roadmap and generator (no private ledger)
+        run: |
+          python scripts/render_tasklist.py --check
+          python starter/tests/test_tasklist.py
+
       - name: Generate synthetic gateway logs
         run: python starter/tests/generate_synthetic_logs.py
+
+      - name: Required Spark checks fail closed when runtime prerequisites are missing
+        run: python starter/tests/test_required_checks.py
 
       - name: Run Tier 1 parser test (pure-Python, no Spark)
         run: python starter/tests/test_parser.py
 
       - name: Run Tier 1 tenant-extract test (mock, no Spark, no network)
         run: python starter/tests/test_tenant_extract.py
+
+      - name: Verify tenant API pagination and complete-snapshot contracts (mocked HTTP)
+        run: python starter/tests/test_tenant_api_contracts.py
 
       - name: Run Tier 1 tenant preflight test (tenant_doctor)
         run: python starter/tests/test_tenant_doctor.py
@@ -60,6 +80,9 @@ jobs:
       # A validator that only ever passes is indistinguishable from a no-op.
       # This injects one deliberately broken rule per defect class and asserts
       # the validator rejects it and says why.
+      - name: Verify gateway offline and stale-heartbeat alert semantics
+        run: python starter/tests/test_health_alert_contract.py
+
       - name: Self-test the alert-rule validator (T14)
         run: python starter/tests/test_alert_rule_validator.py
 
@@ -123,6 +146,23 @@ jobs:
           JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
         run: python starter/tests/test_medallion_spark.py
 
+      - name: Run mandatory Delta correctness regressions
+        env:
+          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
+          GATEWAYMON_REGRESSION_FORMAT: delta
+        run: python starter/tests/test_gateway_regressions.py
+
+      - name: Run correctness regressions on local Parquet compatibility path
+        env:
+          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
+          GATEWAYMON_REGRESSION_FORMAT: parquet
+        run: python starter/tests/test_gateway_regressions.py
+
+      - name: Exercise tenant extraction and transformation through registered Delta tables
+        env:
+          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
+        run: python starter/tests/test_tenant_delta_chain.py
+
       # Tier 3 — the flagship identity-join match-rate simulation. Asserts the
       # simulated RequestId->OperationId match rate stays inside [0.70, 0.95]
       # against the committed sim_out/ fixtures, so a regression in the join or
@@ -132,6 +172,31 @@ jobs:
         env:
           JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
         run: python starter/tests/validate_pipeline_sim.py
+
+  collectors-pester:
+    name: Collector Pester suite (Windows)
+    # The seven collectors run on Windows gateway hosts and had ZERO test
+    # coverage AND ZERO CI until now. Run on windows-latest, not ubuntu, because
+    # they exercise Windows-only surfaces (Get-PSDrive, Split-Path -Qualifier,
+    # the Windows event log, service-account paths) -- testing them on Linux
+    # pwsh would prove the wrong thing.
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run pinned modules and native Windows collector validation
+        shell: pwsh
+        run: |
+          ./starter/tests/Run-WindowsCollectorValidation.ps1 -InstallDependencies -ResultPath collector-pester.xml
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: collector-pester-results
+          path: collector-pester.xml
+          if-no-files-found: error
 
   tenant-harness:
     name: Tenant-extract harness (mock, Spark-free)
@@ -170,23 +235,4 @@ jobs:
       # Execute the Deploy_TenantExtract orchestrator's code cells in MOCK mode so
       # the wired chain (tenant_doctor -> 00 -> 01a -> 04) can't silently break.
       - name: Run Deploy_TenantExtract orchestrator (mock)
-        env:
-          TENANT_EXTRACT_MOCK: '1'
-          TENANT_DOCTOR_MOCK: '1'
-          FORCE_JSON_LANDING: '1'
-          CAPACITY_BRIDGE_MODE: mock
-          BRONZE_LANDING_PATH: ${{ runner.temp }}/nexus_deploy/bronze
-          GOLD_LANDING_PATH: ${{ runner.temp }}/nexus_deploy/gold
-          NB_DIR: starter/notebooks
-          CONFIG_PATH: starter/config/config.sample.json
-        run: |
-          python - <<'PY'
-          import json
-          nb = json.load(open("starter/deploy/Deploy_TenantExtract.ipynb"))
-          g = {}
-          for i, c in enumerate(nb["cells"]):
-              if c["cell_type"] == "code":
-                  exec(compile("".join(c["source"]), f"cell{i}", "exec"), g)
-          assert g["cap_rows"] == 60 and g["gold_counts"]["gold_inventory"] == 4, "deploy chain regression"
-          print("Deploy_TenantExtract mock chain OK")
-          PY
+        run: python -S starter/tests/test_mock_deployment.py

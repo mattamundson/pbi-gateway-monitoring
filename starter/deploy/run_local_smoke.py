@@ -66,30 +66,30 @@ def _check_env():
     java_home = os.environ.get("JAVA_HOME", "")
     if not java_home:
         print(
-            "[SKIP] JAVA_HOME not set — cannot start PySpark. "
+            "[FAIL] JAVA_HOME not set — cannot start PySpark. "
             "Set JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 and re-run."
         )
-        sys.exit(0)
+        sys.exit(1)
     # Windows ships java.exe; Linux/macOS ship bare `java`. Accept either.
     java_bin_dir = Path(java_home) / "bin"
     if not ((java_bin_dir / "java").exists() or (java_bin_dir / "java.exe").exists()):
         print(
-            f"[SKIP] Java binary not found in {java_bin_dir} (java / java.exe). "
+            f"[FAIL] Java binary not found in {java_bin_dir} (java / java.exe). "
             "Install Java 17 or fix JAVA_HOME."
         )
-        sys.exit(0)
+        sys.exit(1)
     try:
         import pyspark  # noqa: F401
     except ImportError:
         print(
-            "[SKIP] pyspark not installed. Run: pip install pyspark==3.5.1 delta-spark==3.1.0"
+            "[FAIL] pyspark not installed. Run: pip install -r requirements-dev.txt"
         )
-        sys.exit(0)
+        sys.exit(1)
     try:
         import delta  # noqa: F401
     except ImportError:
-        print("[SKIP] delta-spark not installed. Run: pip install delta-spark==3.1.0")
-        sys.exit(0)
+        print("[FAIL] delta-spark not installed. Run: pip install -r requirements-dev.txt")
+        sys.exit(1)
     # Windows-only: Spark local mode needs winutils.exe/hadoop.dll on HADOOP_HOME
     # or SparkSession creation dies inside createTempDir(). Warn, don't hard-fail
     # — some Windows setups (e.g. WSL-backed Python) don't need it.
@@ -137,6 +137,8 @@ try:
     else:
         raise RuntimeError("delta helper unavailable")
 except Exception as _e:
+    if os.environ.get("CI", "").lower() == "true":
+        raise
     print(
         f"[smoke] Delta unavailable ({_e}); falling back to Parquet (logic-only smoke)."
     )
@@ -445,6 +447,7 @@ try:
         print("[SKIP] no MashupProcesses_synthetic.json (regenerate synthetic data)")
 except Exception as _e:
     print(f"[FAIL] mashup step: {_e}")
+    raise
 
 # ---------------------------------------------------------------------------
 # STEP 7 — SILVER TRIAGE Level-1 (PAIN #2): exact-RequestId join of a FAILED
@@ -515,6 +518,7 @@ try:
         print("[SKIP] no refresh_history_synthetic.json (regenerate synthetic data)")
 except Exception as _e:
     print(f"[FAIL] triage step: {_e}")
+    raise
 
 print(
     textwrap.dedent(

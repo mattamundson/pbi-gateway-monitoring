@@ -65,14 +65,14 @@ os.makedirs(_SPARK_LOCAL, exist_ok=True)
 def _check_prereqs():
     java_home = os.environ.get("JAVA_HOME", "")
     if not java_home or not os.path.isdir(java_home):
-        print("[SKIP] JAVA_HOME not set or not found. "
+        print("[FAIL] JAVA_HOME not set or not found. "
               "Set JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64")
-        sys.exit(0)
+        sys.exit(1)
     try:
         import pyspark  # noqa
     except ImportError:
-        print("[SKIP] pyspark not installed.")
-        sys.exit(0)
+        print("[FAIL] pyspark not installed.")
+        sys.exit(1)
 
 _check_prereqs()
 
@@ -80,7 +80,7 @@ import pyspark
 from pyspark.sql import SparkSession, functions as F
 
 # Resolve the repo's own dirs RELATIVE TO THIS FILE. These were previously
-# hardcoded to /home/user/workspace/kit/... -- absolute paths from the original
+# hardcoded to an old absolute repository path /kit/... -- absolute paths from the original
 # authoring sandbox that exist on no other machine, so the sys.path insert
 # silently did nothing and `import gateway_bronze_lib` only worked by accident
 # when the caller happened to set PYTHONPATH.

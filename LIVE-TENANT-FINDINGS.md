@@ -153,8 +153,8 @@ workspace, driven live via browser automation. Goal: run the flagship identity-j
    and **`Something went wrong`** (KustoWebV2 errors) on the Tables / Data Activity panels. The
    Eventhouse backend never came online.
 
-**Error IDs (for MS support):** Activity `d9069e3d-e3aa-435d-b6fc-1d3bdbbdfc65`;
-Kusto `KustoWebV2:5a19b9af-a6b0-4074-a586-5a7cf615b9ba` / `KustoWebV2:a2b9c74d-dc31-44f1-9967-a4c73e940ecc`;
+**Error IDs (for MS support):** Activity `[support correlation ID omitted]`;
+Kusto `KustoWebV2:[support correlation ID omitted]` / `KustoWebV2:[support correlation ID omitted]`;
 Time `2026-07-02 01:53:38 CDT`; Service version `13.0.28506.393`.
 
 **VPN / network RULED OUT (hard evidence)** — Fabric's "check your VPN" text is a misleading

@@ -3,8 +3,8 @@
 test_cast_and_bridge.py  |  Label: [NET-NEW]  |  Spark-free (Tier 1)
 
 Covers the two pure-code MVP items:
-  U14 — _cast_value returns (value, cast_ok); unparseable numerics are FLAGGED,
-        legitimate nulls are NOT flagged.
+  U14 — validate the portable numeric cast diagnostics. The required Spark
+        suite exercises the typed notebook parser, including null sentinels.
   M6  — capacity_metrics_xmla response normalization: executeQueries JSON
         (keys like "Capacities[Capacity Id]" / "[CU_s]") maps to the
         gold_capacities schema, tolerant of table-prefix/rename drift.
@@ -26,32 +26,10 @@ def _load(mod_file, name):
 
 
 def _run_u14():
-    # 01_bronze_ingest imports pyspark at module top; if pyspark is absent we can't
-    # load it here. Full U14 typing behavior is covered in the Spark tier
-    # (test_tenant_spark / CI). Skip gracefully off-cluster.
-    try:
-        from pyspark.sql.types import DoubleType
-    except Exception:  # noqa: BLE001
-        return None
-    try:
-        ing = _load("01_bronze_ingest.py", "bronze_ingest")
-    except Exception:  # noqa: BLE001
-        return None
-    dbl = DoubleType()
-    checks = 0
-    v, ok = ing._cast_value("N/A", dbl)
-    assert v is None and ok is False, "bad numeric must be flagged (cast_ok=False)"
-    checks += 1
-    v, ok = ing._cast_value("3.14", dbl)
-    assert v == 3.14 and ok is True, "good numeric parses, not flagged"
-    checks += 1
-    v, ok = ing._cast_value("", dbl)
-    assert v is None and ok is True, "empty is a legitimate null, NOT an error"
-    checks += 1
-    v, ok = ing._cast_value("null", dbl)
-    assert v is None and ok is True, "'null' sentinel is a legitimate null"
-    checks += 1
-    return checks
+    lib = _load("gateway_bronze_lib.py", "cast_lib")
+    for raw, expected in [("N/A", ["value"]), ("3.14", []), ("", []), (None, [])]:
+        assert lib.cast_error_columns({"value": raw}, long_cols=[], double_cols=["value"]) == expected
+    return 4
 
 
 def _run_m6():
@@ -90,19 +68,28 @@ def _run_m6():
         br.bridge_capacity_metrics_xmla(dataset_id="", token="tok"); assert False
     except ValueError:
         pass
-    return 2
+    # Even HTTP 200 can contain partial data alongside an application error.
+    for fake_payload in [
+        {"results": [{"error": {"code":"incomplete"}, "tables":[{"rows":[r0]}]}]},
+        {"results": [{"tables":[{}]}]},
+        {"results": [{"tables":[{"rows":[{"[Date]":"2026-07-01"}]}]}]},
+    ]:
+        try:
+            br.bridge_capacity_metrics_xmla(dataset_id="ds-guid", token="tok")
+        except ValueError:
+            continue
+        raise AssertionError("An incomplete response must not replace the snapshot")
+    fake_payload = {"results":[{"tables":[{"rows":[]}]}]}
+    assert br.bridge_capacity_metrics_xmla(dataset_id="ds-guid", token="tok") == []
+    return 6
 
 
 if __name__ == "__main__":
     try:
-        n = 0
         u14 = _run_u14()
-        if u14 is None:
-            print("[SKIP] U14 typing checks need pyspark types (covered in Spark tier)")
-        else:
-            print(f"PASS: U14 cast quarantine ({u14} checks)"); n += u14
+        print(f"PASS: U14 cast quarantine ({u14} checks)")
         m6 = _run_m6()
-        print(f"PASS: M6 executeQueries normalization ({m6} checks)"); n += m6
-        print(f"\n================================================\nRESULT: ALL PASSED ({n} checks)")
+        print(f"PASS: M6 executeQueries normalization ({m6} checks)")
+        print(f"RESULT: ALL PASSED ({u14 + m6} checks)")
     except AssertionError as e:
         print(f"FAIL: {e}"); sys.exit(1)

@@ -23,6 +23,7 @@ def _load():
 
 def main():
     os.environ["TENANT_DOCTOR_MOCK"] = "1"
+    os.environ.pop("CAPACITY_BRIDGE_MODE", None)
     doc = _load()
     passed = 0
 
@@ -38,6 +39,21 @@ def main():
     assert d5["status"] == "FAIL" and d5["required"] is False
     assert out["verdict"] == "READY", "non-required fail must not block"
     print("PASS: invalid bridge mode -> non-blocking"); passed += 1
+
+    os.environ["CAPACITY_BRIDGE_MODE"] = "bogus"
+    out = doc.run({"capacityBridge": {"mode": "mock"}})
+    assert next(r for r in out["results"] if r["id"] == "D5")["status"] == "FAIL"
+    del os.environ["CAPACITY_BRIDGE_MODE"]
+    passed += 1
+
+    from unittest.mock import patch
+    cfg = {"features":{"collectInventory":False, "collectActivityEvents":False, "collectRefreshables":True}}
+    with patch.object(doc, "_probe", return_value=(False, "not authorized")) as probe:
+        out = doc.run(cfg)
+        assert probe.call_count == 1 and "refreshables" in probe.call_args.args[0]
+        assert out["verdict"] == "BLOCKED" and out["required_fail"] == 1
+        assert [r["status"] for r in out["results"][1:4]] == ["SKIP", "SKIP", "FAIL"]
+    passed += 1
 
     # 3. D1 token failure short-circuits -> BLOCKED, only D1 recorded
     orig = doc._acquire_token

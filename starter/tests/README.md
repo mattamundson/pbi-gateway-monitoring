@@ -5,7 +5,7 @@ Closes the verification gap without a live gateway or Fabric. Tiers 1–3 exerci
 truth) against synthetic logs that embed the exact edge cases that break the official
 Microsoft PBIT template. **Tier 2.5** (`test_medallion_spark.py`) additionally runs
 the notebooks' OWN `build_silver_*` / `build_gold_*` transforms — the code Tiers 1–3
-never touch — so a bug in `02`/`03` can no longer ship green.
+never touch — to catch covered regressions in `02`/`03`.
 
 ## Files
 
@@ -24,11 +24,11 @@ fixture) feeds `validate_pipeline_sim.py`.
 - `test_medallion_spark.py` — **Tier 2.5 (PySpark integration).** Imports and runs
   the REAL `build_silver_*` / `build_gold_*` functions from `02_silver_correlate.py`
   and `03_gold_aggregate.py` against deterministic, inline bronze fixtures in a temp
-  Lakehouse (parquet, no tenant). This is the ONLY test that executes the notebooks'
+  Lakehouse (parquet, no tenant). This test executes the notebooks'
   own transform logic — Tiers 1–3 exercise `gateway_bronze_lib` and re-implement the
   rest. Proves: the `(RequestId, QueryTrackingId)` dedup, the triage confidence
   vocabulary (`EXACT_REQUESTID` / `TIME_WINDOW` / `GATEWAY_ONLY`), the **U15
-  fan-out dedup** (network + triage output rows ≤ input — previously "runs only in a
+  fan-out dedup** (network + triage output must preserve input grain — previously "runs only in a
   full Spark session"), the identity `EVALUATION_CONTEXT` vs `UNATTRIBUTED` split, the
   multi-node cluster-load CV, `gold_gateway_health` assembly, and the SCD dim.
 - `simulate_tenant.py` — **[NET-NEW] [Simulated]** Correlated multi-source simulator.
@@ -42,31 +42,125 @@ fixture) feeds `validate_pipeline_sim.py`.
   Runs the REAL library code end-to-end and ASSERTs outcomes for all 5 pain points.
   Prints a per-pain PASS/FAIL summary and exits 0/1.
 
-## Run
+
+### Required regression suites
+
+- `test_gateway_regressions.py`: real notebooks, Delta by default; Parquet is an
+  explicitly selected local compatibility lane. Tests replay retention, header-only
+  drift, source-file replay, query tracking grain, artifact mapping, recovery,
+  and as-of gateway health; mixed inventory object/array shapes, empty observations,
+  inventory replay, failed-probe alert filtering, and collector freshness states; event identity and same-file journal replay.
+- `test_tenant_delta_chain.py`: mock API payloads through actual registered Delta
+  Bronze and Gold tables, including empty snapshots.
+- `test_tenant_api_contracts.py`: offline fake-HTTP boundaries for full workspace
+  inventory, failed scans, pagination, and enabled/missing input semantics.
+- `test_health_alert_contract.py`: SQL-like offline/stale alert predicate on
+  independent fixtures (not an integration test of Fabric Activator).
+- `test_tasklist.py`: reproducible task list, stale output, missing/invalid ledger failure.
+- `test_required_checks.py`: negative controls: missing runtime prerequisites
+  must fail the required test scripts.
+
+Run from the repository root using Python 3.12 and JDK 17:
 
 ```bash
-# generate correlated sim data
-python simulate_tenant.py sim_out/
-
-# Tier 1 — portable (no Spark needed)
-python test_parser.py
-
-# Tier 2 — PySpark (needs pyspark + Java 11/17; NOT Java 21+/25 with Spark 3.5)
-export JAVA_HOME=/path/to/jdk-17
-python test_parser_spark.py
-
-# Tier 2.5 — real build_silver_*/build_gold_* integration (deterministic, no tenant)
-export JAVA_HOME=/path/to/jdk-17
-python test_medallion_spark.py
-
-# Tier 3 — Simulator + Join Proof [Simulated]
-export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
-export TMPDIR=/dev/shm/spark_tmp   # or any writable tmpdir
-mkdir -p $TMPDIR
-python validate_pipeline_sim.py
+python -m pip install -r requirements-dev.txt
+python starter/tests/generate_synthetic_logs.py
+python starter/tests/test_tenant_api_contracts.py
+python starter/tests/test_health_alert_contract.py
+python starter/tests/test_required_checks.py
+python scripts/render_tasklist.py --check
+python starter/tests/test_tasklist.py
+python starter/tests/test_gateway_regressions.py
+GATEWAYMON_REGRESSION_FORMAT=parquet python starter/tests/test_gateway_regressions.py
+python starter/tests/test_tenant_delta_chain.py
 ```
 
-## Verified results (this repo, Spark 3.5.1 + JDK 17)
+The Delta tests need Maven access on first run (or a populated Ivy cache).
+The GitHub Actions workflow is the canonical list of all local-equivalent tests.
+
+
+## Windows collectors (Pester 6)
+
+The [Windows job](../../.github/workflows/tests.yml) and workstation use the same
+runner. Use native Windows PowerShell **7.4+** (not Windows PowerShell 5.1 or WSL),
+from a checkout of the reviewed branch:
+
+```powershell
+pwsh -NoProfile -File starter/tests/Run-WindowsCollectorValidation.ps1 -InstallDependencies -ResultPath collector-pester.xml
+```
+
+The explicit opt-in downloads pinned packages from PowerShell Gallery into a
+new temporary directory (no global module installation or PSGallery trust
+setting changes). It uses the module-version lock in
+[`../config/collector-modules.json`](../config/collector-modules.json), including
+DataGateway.Profile 3000.318.6, DataGateway 3000.318.6, the full
+MicrosoftPowerBIMgmt 1.3.84 family, and Pester 6.0.0. Published versions were
+verified against official PowerShell Gallery package listings. Run without
+`-InstallDependencies` if those exact modules are already available in a clean
+session. The isolated dependency directory can be cleaned after exit.
+
+The runner checks actual loaded versions and compatible parameter sets, reads native
+Application/System log metadata and filesystem drive presence, then runs all
+eight Pester suites and emits XML. Vendor API calls and service/counter reads
+inside the suites are mocked, so no sign-in, gateway registration, live
+tenant access, subscription or paid workload is required. No raw event log
+contents are printed. It fails if any suite is missing, empty, skipped,
+inconclusive or failed. The [hosted Windows run](https://github.com/mattamundson/pbi-gateway-monitoring/actions/runs/52457577186/job/162613628393)
+on `32712edb` passed all 100 cases across the eight suites. Actual
+live gateway permissions and behavior remain a separate acceptance requirement.
+
+Local Linux PowerShell can validate transferable logic and parse every script,
+but cannot prove Windows drive, CIM, performance-counter or service behavior.
+The three portable runs cover eight suites. Core collectors use temporary files,
+the disk suite uses a synthetic drive and CIM mocks, and the remaining tests
+use fail-closed substitutes for Windows commands.
+
+To reproduce the local lanes with PowerShell 7.6.9 and Pester 6.0.0 installed,
+run these from the repository root in separate Linux PowerShell processes:
+
+```bash
+pwsh -NoProfile -File starter/tests/portable/Run-CoreCollectors.ps1
+pwsh -NoProfile -File starter/tests/portable/Run-MockedWindowsCommands.ps1
+pwsh -NoProfile -File starter/tests/portable/Run-MockedDiskSpool.ps1
+```
+
+The portable adapters only supply test-only command names and a synthetic drive.
+Any unmocked Windows/tenant command throws; they intentionally do not start a
+live gateway, send network probes, or authenticate. These are supplemental lanes,
+not replacements for the Windows job.
+
+
+## Run from the repository root
+
+Use a clean Python 3.12 virtual environment. The default command runs the
+synthetic parser, schema and alert checks, API contract tests, preflight,
+JSON chain and mock deployment notebook. It uses Python's `-S` option to
+exclude site packages. Run in a disposable checkout because fixture
+generation replaces synthetic files under `starter/tests/synthetic_out/`.
+
+```sh
+python scripts/run_local_checks.py
+```
+
+Use JDK 17 and the pinned dependencies for Spark. Delta needs access to the
+Maven artifacts on first use or an already populated artifact cache.
+
+```sh
+python -m pip install -r requirements-dev.txt
+python scripts/run_local_checks.py --spark
+```
+
+For Linux, `python scripts/run_local_checks.py --portable` adds the three
+Pester runs above and the same warning-sensitive lint command as hosted CI.
+Install PowerShell 7.4+ and Pester 6.0.0 first. The lint helper installs
+PSScriptAnalyzer 1.24.0 for the current user if that exact version is missing.
+Combine `--spark --portable` for both groups. The native Windows job and
+hosted checks are separate.
+
+## Historical simulation results (Spark 3.5.1 and JDK 17)
+
+These earlier measurements provide context for the original fixtures.
+For current behavior, use the commands above and inspect the logs for your revision.
 
 ### Tier 1 & 2 (existing)
 Both tiers **PASS**:

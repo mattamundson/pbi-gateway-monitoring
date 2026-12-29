@@ -61,7 +61,7 @@ REMEDIATION = {
     "D3": ("Activity events use the same read-only admin API surface as D2. If D2 passed but D3 "
            "failed, retry (transient) or check the SP hasn't lost group membership."),
     "D4": ("Refreshables require Premium/Fabric capacity + admin read scope. If you have no Premium "
-           "capacity this check may legitimately return no data; treated as WARN, not a hard fail."),
+           "capacity, disable collectRefreshables or verify the configured access."),
     "D5": ("Set config.capacityBridge.mode to one of mock|fpm_eventhouse|capacity_metrics_xmla. "
            "For live CU, provide eventhouseDeltaPath (FPM) or xmlaEndpoint+dataset (Capacity Metrics)."),
 }
@@ -114,23 +114,27 @@ def run(cfg: dict | None = None) -> dict:
         record("D1", "SP token acquisition", FAIL, f"{e}")
         return _finish(results)  # nothing else can run
 
-    # D2 — read-only admin API + tenant setting (the make-or-break check)
-    since = (dt.datetime.utcnow() - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    ok, detail = _probe(f"{PBI_ADMIN}/workspaces/modified", token, {"modifiedSince": since})
-    record("D2", "Read-only admin API + tenant setting", PASS if ok else FAIL, detail)
-
-    # D3 — activity events
-    day = dt.datetime.utcnow().date()
-    ok3, d3 = _probe(f"{PBI_ADMIN}/activityevents", token, {
-        "startDateTime": f"'{day}T00:00:00.000Z'", "endDateTime": f"'{day}T00:10:00.000Z'"})
-    record("D3", "Activity Events access", PASS if ok3 else FAIL, d3)
-
-    # D4 — refreshables (WARN, not hard fail — may be empty without Premium)
-    ok4, d4 = _probe(f"{PBI_ADMIN}/capacities/refreshables", token, {"$top": 1})
-    record("D4", "Refreshables (Premium) access", PASS if ok4 else SKIP, d4, required=False)
+    # Only probe enabled feeds. Match the defaults used by 00_tenant_extract.
+    features = cfg.get("features") or {}
+    now = dt.datetime.now(dt.timezone.utc)
+    since = (now - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    day = now.date()
+    probes = [
+        ("D2", "collectInventory", "Workspace inventory access", "workspaces/modified",
+         {"modifiedSince": since}),
+        ("D3", "collectActivityEvents", "Activity Events access", "activityevents",
+         {"startDateTime": f"'{day}T00:00:00.000Z'", "endDateTime": f"'{day}T00:10:00.000Z'"}),
+        ("D4", "collectRefreshables", "Refreshables access", "capacities/refreshables", {"$top": 1}),
+    ]
+    for cid, flag, name, path, params in probes:
+        if not features.get(flag, True):
+            record(cid, name, SKIP, "Disabled by configuration", required=False)
+            continue
+        ok, detail = _probe(f"{PBI_ADMIN}/{path}", token, params)
+        record(cid, name, PASS if ok else FAIL, detail)
 
     # D5 — capacity bridge readiness (config only, no network)
-    mode = (cfg.get("capacityBridge") or {}).get("mode", os.getenv("CAPACITY_BRIDGE_MODE", "mock"))
+    mode = os.getenv("CAPACITY_BRIDGE_MODE", (cfg.get("capacityBridge") or {}).get("mode", "mock"))
     valid = mode in ("mock", "fpm_eventhouse", "capacity_metrics_xmla")
     record("D5", f"Capacity bridge mode = {mode!r}", PASS if valid else FAIL,
            "valid mode" if valid else "unknown mode", required=False)

@@ -579,6 +579,8 @@ EXPECTED_TABLES = [
     "bronze_event_log",
     "bronze_disk_spool",
     "bronze_gateway_inventory",
+    "bronze_inventory_observations",
+    "bronze_collector_health",
     "silver_query_execution",
     "silver_triage",
     "silver_identity_attribution",
@@ -587,6 +589,8 @@ EXPECTED_TABLES = [
     "gold_query_performance",
     "gold_cluster_load",
     "gold_dim_gateway",
+    "gold_dim_gateway_current",
+    "gold_gateway_query_windows",
 ]
 
 # [Unverified] Fabric notebook default lakehouse table path

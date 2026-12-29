@@ -76,6 +76,7 @@ class _Delete:
 _DELETE = _Delete()
 
 CASES = [
+    ("missing comparison operand", _mutate(condition="error_rate_pct > AND query_count_5min > 10"), 1, "invalid condition expression"),
     (
         "control: a correct rule passes",
         _mutate(),

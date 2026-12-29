@@ -31,6 +31,8 @@ condition is a FAILURE, never a pass.
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 import os
 import re
 import sys
@@ -160,6 +162,14 @@ def validate_rule(rule: dict, contracts: dict, f: Findings) -> None:
         )
 
     # --- Check 3: every identifier resolves to a real column -----------------
+    # Compile the predicate against known columns without evaluating or executing it.
+    fields = ", ".join('NULL AS "' + col.replace('"', '""') + '"' for col in table_def["columns"])
+    try:
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute(f"EXPLAIN SELECT 1 FROM (SELECT {fields}) WHERE ({condition})")
+    except sqlite3.Error as exc:
+        f.error(name, f"invalid condition expression: {exc}")
+
     scrubbed = _strip_string_literals(condition)
     idents = {t for t in _IDENT_RE.findall(scrubbed) if t not in _KEYWORDS}
     for ident in sorted(idents):

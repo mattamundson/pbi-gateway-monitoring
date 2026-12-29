@@ -40,16 +40,16 @@ CONFIG_PATH=starter/config/config.json python starter/notebooks/tenant_doctor.py
 It runs 5 checks (SP token, **read-only admin API + tenant setting**, activity events, refreshables, capacity-bridge mode) and prints `VERDICT: READY` or `BLOCKED` with the **exact fix** for each failure. Do not start Track B until this says **READY**. (Exit code is non-zero when blocked, so it also gates CI/automation.)
 > Rehearse the report format with no tenant: `TENANT_DOCTOR_MOCK=1 python starter/notebooks/tenant_doctor.py`.
 >
-> If the SPN secret is in Key Vault (it is — `kv-gwmon-01`), the one-command form does the
+> If the SPN secret is in Key Vault (verify its current location first), the one-command form does the
 > fetch → run → scrub for you and needs no `config.json` on disk:
 > ```powershell
-> pwsh -File starter/deploy/run-tenant-doctor.ps1
+> pwsh -File starter/deploy/run-tenant-doctor.ps1 -VaultName YOUR_VAULT -AppId YOUR_APP_ID -TenantId YOUR_TENANT_ID
 > ```
 
 **Step 0C — DO NOT re-provision what already exists (checked BEFORE Step 1).**
 Phase 1 was largely completed on **2026-07-06** and recorded in `docs/PHASE1-TENANT-ENABLEMENT.md`
-— capacity **`gwmoncap01`** (F2, centralus) assigned to workspace **`Gateway-Pilot`**, Workspace
-Monitoring/Eventhouse enabled on it, SPN `gwmon-admin-reader` registered with admin consent, secret
+— capacity **`YOUR_CAPACITY`** (F2, centralus) assigned to workspace **`YOUR_WORKSPACE`**, Workspace
+Monitoring/Eventhouse enabled on it, SPN `YOUR_SERVICE_PRINCIPAL` registered with admin consent, secret
 in Key Vault. That record lived on an unmerged branch until 2026-07-21, so **Steps 1–3 below were
 written assuming a from-scratch start and are probably already satisfied.** Creating a second
 capacity would waste both money and paid-window minutes.
@@ -58,13 +58,13 @@ Check first, then skip what's done:
 
 | Check | Where | If present |
 |---|---|---|
-| Capacity `gwmoncap01` exists (and is it **Paused** or **Active**?) | Azure portal → the capacity, or `az resource list --resource-type Microsoft.Fabric/capacities -o table` | **Skip Step 1.** If Paused, just **Resume** it — that is the whole of Step 1. |
-| Workspace `Gateway-Pilot` assigned to it | Fabric → Workspace settings → License info | **Skip Step 2.** |
+| Capacity `YOUR_CAPACITY` exists (and is it **Paused** or **Active**?) | Azure portal → the capacity, or `az resource list --resource-type Microsoft.Fabric/capacities -o table` | **Skip Step 1.** If Paused, just **Resume** it — that is the whole of Step 1. |
+| Workspace `YOUR_WORKSPACE` assigned to it | Fabric → Workspace settings → License info | **Skip Step 2.** |
 | Monitoring KQL DB answers `PowerBIDatasetsWorkspace \| take 5` | Fabric → the monitored workspace → Monitoring | **Skip Step 3** (the trial blocker is already cleared). |
 
 > **The one action Phase 1 logged as still open** (portal-only, tenant admin): Admin portal →
 > Tenant settings → **"Service principals can access read-only admin APIs"** → enable for group
-> `gwmon-admin-api-sps`. Verify with `run-tenant-doctor.ps1` → `RESULT: PASS`. This gates **Track B
+> `YOUR_SECURITY_GROUP`. Verify with `run-tenant-doctor.ps1` → `RESULT: PASS`. This gates **Track B
 > only** — Track A (the flagship match rate) does not need it, so a 401 here should not stop you
 > from getting the flagship number.
 
@@ -72,10 +72,10 @@ Check first, then skip what's done:
 
 ## Step 1 — Create the F2 capacity (~5 min) — **likely SKIP, see Step 0C**
 
-> Only run this if Step 0C found no existing `gwmoncap01`. If it exists but is Paused, **Resume**
+> Only run this if Step 0C found no existing `YOUR_CAPACITY`. If it exists but is Paused, **Resume**
 > it instead (billing restarts on resume) and go straight to Step 4. Scripted alternative to the
-> portal clicks below: `pwsh starter/deploy/create-f2-capacity.ps1 -ResourceGroup rg-gatewaymon-dev
-> -Name gwmoncap01 -Region centralus` (dry-run by default; add `-Execute` to actually spend).
+> portal clicks below: `pwsh starter/deploy/create-f2-capacity.ps1 -ResourceGroup YOUR_RESOURCE_GROUP
+> -Name YOUR_CAPACITY -Region centralus` (dry-run by default; add `-Execute` to actually spend).
 
 1. Azure portal → **Create a resource** → search **"Microsoft Fabric"** → **Microsoft Fabric (capacity)** → **Create**.
 2. Fill in:

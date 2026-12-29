@@ -43,6 +43,7 @@ import os
 import time
 import datetime as dt
 from typing import Any
+from urllib.parse import unquote
 
 # -- Spark is optional at import time so the module is unit-testable off-cluster --
 try:
@@ -128,9 +129,13 @@ def extract_scanner(token: str, modified_since: dt.datetime | None = None) -> li
     if MOCK:
         return [_mock_scan_result()]
 
-    since = (modified_since or (dt.datetime.utcnow() - dt.timedelta(days=1))).strftime("%Y-%m-%dT%H:%M:%SZ")
-    mod = _get(f"{PBI_ADMIN}/workspaces/modified", token, params={"modifiedSince": since})
-    ws_ids = [w["id"] for w in mod]
+    # Bronze/Gold replace snapshots. The default MUST enumerate all workspaces;
+    # a changed-workspace subset is not an authoritative tenant inventory.
+    params = {}
+    if modified_since is not None:
+        params["modifiedSince"] = modified_since.strftime("%Y-%m-%dT%H:%M:%SZ")
+    mod = _get(f"{PBI_ADMIN}/workspaces/modified", token, params=params)
+    ws_ids = list(dict.fromkeys(w["id"] for w in mod))
     results: list[dict] = []
     for i in range(0, len(ws_ids), 100):  # <=100 workspaces per batch
         batch = ws_ids[i : i + 100]
@@ -150,23 +155,51 @@ def extract_scanner(token: str, modified_since: dt.datetime | None = None) -> li
         # poll status (500 req/hr budget; small sleeps)
         for _ in range(60):
             status = _get(f"{PBI_ADMIN}/workspaces/scanStatus/{scan_id}", token)
-            if status.get("status") == "Succeeded":
+            state = status.get("status")
+            if state == "Succeeded":
                 break
+            if state in {"Failed", "Cancelled", "Canceled"}:
+                raise RuntimeError(f"Workspace scan {scan_id} ended in {state}; snapshot not published")
             time.sleep(2)
-        results.append(_get(f"{PBI_ADMIN}/workspaces/scanResult/{scan_id}", token))
+        else:
+            raise RuntimeError(f"Workspace scan {scan_id} timed out; snapshot not published")
+        result = _get(f"{PBI_ADMIN}/workspaces/scanResult/{scan_id}", token)
+        returned = {w["id"] for w in result["workspaces"]}
+        if returned != set(batch) or len(result["workspaces"]) != len(batch):
+            raise RuntimeError(f"Workspace scan {scan_id} did not return the requested workspace set")
+        results.append(result)
     return results
 
 
 # -----------------------------------------------------------------------------
 # Activity Events  (usage / adoption)
 # -----------------------------------------------------------------------------
+def _lookback_days(value) -> int:
+    if isinstance(value, str) and value.strip().isdecimal():
+        value = int(value)
+    if type(value) is not int or value < 0:
+        raise ValueError("activityLookbackDays must be a nonnegative integer")
+    return value
+
+
 def extract_activity_events(token: str, since_days: int = 7) -> list[dict]:
     """Iterate each UTC day in [now-since_days, now]; follow continuationToken.
     Constraint: startDateTime/endDateTime must be within the SAME UTC day."""
+    since_days = _lookback_days(since_days)
     if MOCK:
         return _mock_activity_events()
 
-    events: list[dict] = []
+    events = {}
+
+    def add_page(response):
+        for event in response["activityEventEntities"]:
+            key = event.get("Id")
+            if not isinstance(key, str) or not key.strip():
+                raise RuntimeError("Missing activity ID, snapshot not published")
+            if key in events and events[key] != event:
+                raise RuntimeError("Conflicting activity ID, snapshot not published")
+            events[key] = event
+
     today = dt.datetime.utcnow().date()
     for d in range(since_days, -1, -1):
         day = today - dt.timedelta(days=d)
@@ -174,13 +207,20 @@ def extract_activity_events(token: str, since_days: int = 7) -> list[dict]:
         end = f"'{day}T23:59:59.999Z'"
         url = f"{PBI_ADMIN}/activityevents"
         resp = _get(url, token, params={"startDateTime": start, "endDateTime": end})
-        events.extend(resp.get("activityEventEntities", []))
-        cont = resp.get("continuationUri")
-        while cont:
-            resp = _get(cont, token)
-            events.extend(resp.get("activityEventEntities", []))
-            cont = resp.get("continuationUri")
-    return events
+        add_page(resp)
+        seen_tokens = set()
+        while resp.get("continuationToken") and not resp.get("lastResultSet", False):
+            # Power BI returns a URL-escaped token. Decode once before requests
+            # encodes params. Literal '+' is token data, never a form space.
+            continuation = unquote(resp["continuationToken"], errors="strict")
+            if continuation in seen_tokens:
+                raise RuntimeError("Activity Events repeated its continuation token")
+            seen_tokens.add(continuation)
+            resp = _get(url, token, params={"continuationToken": continuation})
+            add_page(resp)
+        if resp.get("lastResultSet") is False:
+            raise RuntimeError("Activity Events ended before the last result set")
+    return list(events.values())
 
 
 # -----------------------------------------------------------------------------
@@ -189,8 +229,22 @@ def extract_activity_events(token: str, since_days: int = 7) -> list[dict]:
 def extract_refreshables(token: str, top: int = 1000) -> list[dict]:
     if MOCK:
         return _mock_refreshables()
-    resp = _get(f"{PBI_ADMIN}/capacities/refreshables", token, params={"$top": top, "$expand": "capacity,group"})
-    return resp.get("value", [])
+    if not 1 <= top <= 1000:
+        raise ValueError("refreshables page size must be between 1 and 1000")
+    records = []
+    seen = set()
+    while True:
+        resp = _get(f"{PBI_ADMIN}/capacities/refreshables", token,
+                    params={"$top": top, "$skip": len(records), "$expand": "capacity,group"})
+        page = resp["value"]
+        for record in page:
+            key = record["id"]
+            if key in seen:
+                raise RuntimeError("Refreshables returned a duplicate ID across pages; snapshot not published")
+            seen.add(key)
+        records.extend(page)
+        if len(page) < top:
+            return records
 
 
 # -----------------------------------------------------------------------------
@@ -206,11 +260,19 @@ def _write_bronze_json(records: list[dict], table: str) -> int:
     }
     stamped = [{**r, **provenance} for r in records]
     if _SPARK and not os.getenv("FORCE_JSON_LANDING"):
-        if not stamped:
-            print(f"[bronze] {table}: 0 records, skipping Delta write")
-            return 0
-        df = spark.createDataFrame([json.loads(json.dumps(r, default=str)) for r in stamped])
-        (df.write.format("delta").mode("overwrite").option("mergeSchema", "true").saveAsTable(table))
+        from gateway_bronze_lib import write_registered_delta_snapshot
+        if stamped:
+            # Infer nested JSON structs/arrays from JSON itself. createDataFrame
+            # on mixed Python dictionaries can infer maps and lose nested shape.
+            df = spark.read.json(spark.sparkContext.parallelize(
+                [json.dumps(r, default=str) for r in stamped]))
+        else:
+            # A successful empty extraction is an authoritative empty snapshot,
+            # not permission to expose yesterday's nonempty table.
+            schema = (spark.table(table).schema if spark.catalog.tableExists(table)
+                      else "_ingested_at_utc string, _collector string, _collector_version string, _mock boolean")
+            df = spark.createDataFrame([], schema)
+        write_registered_delta_snapshot(spark, df, table)
         print(f"[bronze] {table}: wrote {len(stamped)} rows (delta)")
         return len(stamped)
     # off-cluster JSON landing (MOCK/CI)
@@ -276,6 +338,10 @@ def _mock_refreshables() -> list[dict]:
 # -----------------------------------------------------------------------------
 def run(config: dict | None = None) -> dict:
     config = config or {}
+    feats = config.get("features") or {}
+    if feats.get("collectActivityEvents", True):
+        tenant = config.get("tenantExtract") or {}
+        lookback = _lookback_days(tenant.get("activityLookbackDays", config.get("activityLookbackDays", 7)))
     counts: dict[str, int] = {}
     if MOCK:
         token = "MOCK_TOKEN"
@@ -284,14 +350,13 @@ def run(config: dict | None = None) -> dict:
             raise RuntimeError("requests not available and not in MOCK mode")
         token = acquire_token(config["tenantId"], config["applicationId"], config["clientSecret"])
 
-    feats = (config.get("features") or {})
     # Inventory (Scanner) — default on unless explicitly disabled
     if feats.get("collectInventory", True):
         scan = extract_scanner(token)
         counts["bronze_scanner_result"] = _write_bronze_json(scan, "bronze_scanner_result")
     # Activity events
     if feats.get("collectActivityEvents", True):
-        acts = extract_activity_events(token, since_days=int(config.get("activityLookbackDays", 7)))
+        acts = extract_activity_events(token, since_days=lookback)
         counts["bronze_activity_events"] = _write_bronze_json(acts, "bronze_activity_events")
     # Refreshables
     if feats.get("collectRefreshables", True):

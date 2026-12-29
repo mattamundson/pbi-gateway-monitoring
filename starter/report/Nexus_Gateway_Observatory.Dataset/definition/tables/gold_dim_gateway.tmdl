@@ -32,5 +32,5 @@ table gold_dim_gateway
 	partition gold_dim_gateway = entity
 		mode: directLake
 		source
-			entityName: gold_dim_gateway
+			entityName: gold_dim_gateway_current
 			expressionSource: DatabaseQuery

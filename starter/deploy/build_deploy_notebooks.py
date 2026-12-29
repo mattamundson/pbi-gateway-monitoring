@@ -48,10 +48,11 @@ CONFIG_CELL = '''\
 # (a) CONFIG + CHAIN HELPER  |  Label: [NET-NEW]
 # [Unverified — not executed in live Fabric]
 # =============================================================================
-import os, json, importlib.util
+import os, json, importlib.util, sys
 
 CONFIG_PATH = os.getenv("CONFIG_PATH", "../config/config.json")
 NB_DIR = os.getenv("NB_DIR", "../notebooks")
+sys.path.insert(0, os.path.abspath(NB_DIR))
 
 def load_config():
     if os.path.exists(CONFIG_PATH):
@@ -143,7 +144,7 @@ assert sum(bronze_counts.values()) > 0, (
 # (d) SILVER/GOLD — 01a_tenant_silver_gold  |  Label: [NET-NEW]
 # =============================================================================
 tsg = run_notebook("01a_tenant_silver_gold")
-gold_counts = tsg.run()
+gold_counts = tsg.run(CONFIG)
 print("[silver/gold] gold counts:", gold_counts)
 '''),
         md("""## (e) Capacity CU bridge — `04_capacity_bridge`

@@ -84,7 +84,8 @@ def bridge_fpm_eventhouse(delta_path: str) -> list[dict]:
     df = spark.read.format("delta").load(delta_path)
     # [Unverified] column names per FPM schema; adjust to match your deployment.
     agg = (df.groupBy("CapacityId", "CapacityName", "Region", "Sku", "Date")
-             .sum("CuSeconds").withColumnRenamed("sum(CuSeconds)", "cu_seconds"))
+             .sum("CuSeconds").withColumnRenamed("sum(CuSeconds)", "cu_seconds")
+             .withColumnRenamed("Date", "_partition_date"))
     return [r.asDict() for r in agg.collect()]
 
 
@@ -120,7 +121,17 @@ def bridge_capacity_metrics_xmla(dataset_id: str, token: str, group_id: str = ""
                                     "Content-Type": "application/json"},
                       json=body, timeout=120)
     r.raise_for_status()
-    raw_rows = r.json()["results"][0]["tables"][0].get("rows", [])
+    # executeQueries can report an error beside partial data on HTTP 200.
+    # Only an explicit empty row array may clear a prior snapshot.
+    payload = r.json()
+    for key in ("results", "tables"):
+        values = payload.get(key) if isinstance(payload, dict) else None
+        if not isinstance(values, list) or len(values) != 1 or payload.get("error") is not None:
+            raise ValueError(f"Invalid or partial capacity {key} response")
+        payload = values[0]
+    raw_rows = payload.get("rows") if isinstance(payload, dict) else None
+    if not isinstance(raw_rows, list) or payload.get("error") is not None:
+        raise ValueError("Missing or incomplete capacity rows")
 
     # executeQueries returns keys like "Capacities[Capacity Id]" / "[CU_s]".
     # Normalize to the gold_capacities schema. Map by trailing name, tolerant of
@@ -134,6 +145,8 @@ def bridge_capacity_metrics_xmla(dataset_id: str, token: str, group_id: str = ""
 
     out: list[dict] = []
     for row in raw_rows:
+        if not isinstance(row, dict):
+            raise ValueError("Invalid capacity row")
         out.append({
             "CapacityId": pick(row, "capacity id", "capacityid", "capacity_id"),
             "CapacityName": pick(row, "capacity name", "capacityname"),
@@ -142,6 +155,9 @@ def bridge_capacity_metrics_xmla(dataset_id: str, token: str, group_id: str = ""
             "cu_seconds": pick(row, "cu_s", "cu (s)", "cu seconds", "cu_seconds"),
             "_partition_date": pick(row, "date"),
         })
+        if any(out[-1][key] is None or not str(out[-1][key]).strip()
+               for key in ("CapacityId", "_partition_date", "cu_seconds")):
+            raise ValueError("Missing capacity ID, date or CU seconds")
     print(f"[capacity_metrics_xmla] executeQueries returned {len(out)} rows")
     return out
 
@@ -149,11 +165,17 @@ def bridge_capacity_metrics_xmla(dataset_id: str, token: str, group_id: str = ""
 # ---------------------------------------------------------------------------
 def _write_gold(rows: list[dict], table: str = "gold_capacities") -> int:
     if _SPARK and not os.getenv("FORCE_JSON_LANDING"):
-        if not rows:
-            print(f"[gold] {table}: 0 rows (CU cards render empty until a live bridge is wired)")
-            return 0
-        df = spark.createDataFrame(rows)
-        df.write.format("delta").mode("overwrite").option("mergeSchema", "true").saveAsTable(table)
+        from pyspark.sql import functions as F
+        from gateway_bronze_lib import write_registered_delta_snapshot
+        normalized = []
+        for row in rows:
+            record = {key: (str(row[key]) if row.get(key) is not None else None)
+                      for key in ("CapacityId", "CapacityName", "Region", "Sku", "_partition_date")}
+            record["cu_seconds"] = (float(row["cu_seconds"]) if row.get("cu_seconds") is not None else None)
+            normalized.append(record)
+        schema = "CapacityId string, CapacityName string, Region string, Sku string, cu_seconds double, _partition_date string"
+        df = spark.createDataFrame(normalized, schema).withColumn("_partition_date", F.to_date("_partition_date"))
+        write_registered_delta_snapshot(spark, df, table)
         print(f"[gold] {table}: wrote {len(rows)} rows (delta)")
         return len(rows)
     os.makedirs(GOLD_PATH, exist_ok=True)

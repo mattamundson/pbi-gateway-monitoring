@@ -149,7 +149,7 @@ AI agents using this endpoint can: discover schema dynamically, generate KQL, ex
 
 ### B3. LLM Alert Enrichment — Activator Alert → Contextualized Incident
 
-**What it enables:** When Activator fires a raw alert ("Gateway GW-PROD-01 CPU > 95% for 3 minutes"), an LLM transforms it into a *contextualized incident*: "**GW-PROD-01 is saturating.** Current workload: 47 concurrent queries, 12 from the Sales team's morning refresh wave. Historical pattern: this gateway saturates every Monday 08:00–09:00 due to the weekly Sales aggregate. **Recommended action:** Temporarily redirect Sales data sources to GW-PROD-02 (currently at 31% CPU). Runbook: [Gateway Load Balancing Playbook](link)."
+**What it enables:** When Activator fires a raw alert ("Gateway GW-PROD-01 CPU > 95% for 3 minutes"), an LLM transforms it into a *contextualized incident*: "**GW-PROD-01 is saturating.** Current workload: 47 concurrent queries, 12 from the Sales team's morning refresh wave. Historical pattern: this gateway saturates every Monday 08:00–09:00 due to the weekly Sales aggregate. **Recommended action:** Temporarily redirect Sales data sources to GW-PROD-02 (currently at 31% CPU). Runbook: Gateway Load Balancing Playbook (example)."
 
 **Technology:**  
 - **Fabric AI Functions (preview)** — [available in Fabric Data Warehouse and notebooks](https://learn.microsoft.com/en-us/fabric/fundamentals/whats-new). `ai.summarize()`, `ai.extract()`, `ai.classify()` as DataFrame methods, backed by Azure OpenAI with 200× default concurrency. Apply directly to alert payload DataFrames in a Fabric notebook triggered by Activator.  

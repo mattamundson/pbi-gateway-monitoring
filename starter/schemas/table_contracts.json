@@ -7,7 +7,10 @@
     "gold_dim_gateway": "03_gold_aggregate.py:build_gold_dim_gateway",
     "gold_mashup_health": "gateway_bronze_lib.py:gold_mashup_health",
     "bronze_disk_spool": "01_bronze_ingest.py:ingest_disk_spool",
-    "bronze_gateway_datasources": "01_bronze_ingest.py:ingest_gateway_datasources"
+    "bronze_gateway_datasources": "01_bronze_ingest.py:ingest_gateway_datasources",
+    "bronze_inventory_observations": "01_bronze_ingest.py:ingest_gateway_inventory",
+    "bronze_collector_health": "01_bronze_ingest.py:ingest_collector_health",
+    "bronze_event_log": "01_bronze_ingest.py:ingest_event_log"
   },
   "_materialization_note": "A table listed with \"materialized\": false is referenced by a rule or query but is NOT produced by any scheduled job in this repo. A rule pointing at one can never fire. See roadmap T42.",
   "tables": {
@@ -21,7 +24,10 @@
         "GatewayNodeName": "string",
         "status_current": {
           "type": "string",
-          "vocabulary": ["Live", "Offline"],
+          "vocabulary": [
+            "Live",
+            "Offline"
+          ],
           "note": "Node member status from Get-GatewayInventory.ps1:164. NOT the same vocabulary as datasource Status."
         },
         "Version": "string",
@@ -43,6 +49,7 @@
         "spool_dir_size_bytes": "long",
         "spool_alert_level": "string",
         "spool_stream_mode_warn": "boolean",
+        "spool_observed_utc": "timestamp",
         "nic_bytes_per_sec_avg": "double",
         "latency_ms_avg": "double",
         "latency_ms_p95": "double",
@@ -61,7 +68,10 @@
         "hour_utc": "timestamp",
         "query_count": "long",
         "error_count": "long",
-        "error_rate_pct": {"type": "double", "scale": "percent-0-100"},
+        "error_rate_pct": {
+          "type": "double",
+          "scale": "percent-0-100"
+        },
         "duration_avg_ms": "double",
         "duration_p95_ms": "double",
         "duration_max_ms": "double",
@@ -70,7 +80,10 @@
         "data_reading_ms_avg": "double",
         "disk_read_bps_avg": "double",
         "disk_write_bps_avg": "double",
-        "spooled_pct": {"type": "double", "scale": "percent-0-100"},
+        "spooled_pct": {
+          "type": "double",
+          "scale": "percent-0-100"
+        },
         "_partition_date": "date"
       }
     },
@@ -89,12 +102,48 @@
         "queries_per_node_cv": "double",
         "load_skew_classification": {
           "type": "string",
-          "vocabulary": ["SINGLE_NODE_OR_NO_DATA", "SEVERELY_SKEWED", "MODERATELY_SKEWED", "SLIGHTLY_SKEWED", "BALANCED"]
+          "vocabulary": [
+            "SINGLE_NODE_OR_NO_DATA",
+            "SEVERELY_SKEWED",
+            "MODERATELY_SKEWED",
+            "SLIGHTLY_SKEWED",
+            "BALANCED"
+          ]
         },
         "hottest_node_id": "string",
         "hottest_node_queries": "long",
         "hottest_node_query_pct": "double",
         "_partition_date": "date"
+      }
+    },
+    "gold_gateway_query_windows": {
+      "materialized": true,
+      "grain": "one gateway per completed five-minute UTC event-time window",
+      "columns": {
+        "GatewayObjectId": "string",
+        "query_count_5min": "long",
+        "error_count_5min": "long",
+        "duration_avg_ms": "double",
+        "duration_p95_ms": "double",
+        "error_rate_pct": {
+          "type": "double",
+          "scale": "percent-0-100",
+          "note": "PERCENT, not fraction. A rule written against a 0-1 fraction fires on virtually every window."
+        },
+        "window_start_utc": "timestamp",
+        "window_end_utc": "timestamp"
+      }
+    },
+    "gold_dim_gateway_current": {
+      "materialized": true,
+      "grain": "one current row per GatewayObjectId",
+      "columns": {
+        "GatewayObjectId": "string",
+        "GatewayClusterId": "string",
+        "GatewayClusterName": "string",
+        "GatewayNodeName": "string",
+        "status_current": "string",
+        "Version": "string"
       }
     },
     "gold_dim_gateway": {
@@ -106,7 +155,13 @@
         "GatewayClusterName": "string",
         "GatewayNodeName": "string",
         "Version": "string",
-        "Status": {"type": "string", "vocabulary": ["Live", "Offline"]},
+        "Status": {
+          "type": "string",
+          "vocabulary": [
+            "Live",
+            "Offline"
+          ]
+        },
         "DatasourceCount": "long",
         "valid_from": "timestamp",
         "valid_to": "timestamp",
@@ -137,7 +192,10 @@
         "SpoolDriveLetter": "string",
         "FreeSpaceBytes": "long",
         "TotalSpaceBytes": "long",
-        "FreeSpacePct": {"type": "double", "scale": "percent-0-100"},
+        "FreeSpacePct": {
+          "type": "double",
+          "scale": "percent-0-100"
+        },
         "SpoolDirSizeBytes": "long",
         "AlertLevel": "string",
         "AlertMessage": "string",
@@ -158,16 +216,29 @@
         "ConnectionDetails": "string",
         "Status": {
           "type": "string",
-          "vocabulary": ["Live", "Unknown", "Error"],
-          "note": "Datasource status from Get-GatewayInventory.ps1:199-200. 'Online' is NOT a member of this vocabulary."
+          "vocabulary": [
+            "Live",
+            "Unknown",
+            "Error",
+            "ProbeFailed"
+          ],
+          "note": "Measured status from Get-GatewayInventory; use StatusSource to distinguish failed or absent probes."
         },
         "LastUpdated": "string",
-        "_partition_date": "date"
+        "_partition_date": "date",
+        "StatusSource": {
+          "type": "string",
+          "vocabulary": [
+            "probe",
+            "probe-failed",
+            "not-probed"
+          ]
+        }
       }
     },
     "bronze_schema_warnings": {
       "materialized": true,
-      "grain": "one row per ingest run per log_type that drifted",
+      "grain": "one first observation per distinct log type, severity and missing/added column shape",
       "note": "Pain point #4 signal -- a gateway upgrade silently renaming or dropping a log column. Written by 01_bronze_ingest.py:_emit_schema_warnings. Rows appear ONLY when drift is detected, so any row is actionable.",
       "columns": {
         "run_id": "string",
@@ -175,7 +246,11 @@
         "log_type": "string",
         "severity": {
           "type": "string",
-          "vocabulary": ["added", "missing", "both"],
+          "vocabulary": [
+            "added",
+            "missing",
+            "both"
+          ],
           "note": "'none' is never persisted -- a clean schema writes no row. 'missing'/'both' are breaking; 'added' is forward-compatible."
         },
         "missing_columns": "string",
@@ -197,6 +272,69 @@
         "min_forecast_free_gb": "double",
         "forecast_horizon_minutes": "long",
         "_computed_at_utc": "timestamp"
+      }
+    },
+    "bronze_inventory_observations": {
+      "materialized": true,
+      "grain": "one observation per staged inventory file version",
+      "columns": {
+        "_landing_file": "string",
+        "_landing_file_id": "string",
+        "CollectedAtUTC": "timestamp",
+        "inventory_count": "int",
+        "datasource_count": "int",
+        "_partition_date": "date",
+        "inventory_complete": "boolean",
+        "datasource_enumeration_complete": "boolean"
+      }
+    },
+    "bronze_collector_health": {
+      "materialized": true,
+      "grain": "one latest assessment per known host and expected collector",
+      "columns": {
+        "GatewayHostName": "string",
+        "CollectorName": "string",
+        "CollectedAtUtc": "timestamp",
+        "Status": {
+          "type": "string",
+          "vocabulary": [
+            "OK",
+            "DEGRADED",
+            "MISSING"
+          ]
+        },
+        "ErrorCount": "int",
+        "CollectionErrors": "array<string>",
+        "RecordCount": "long",
+        "SchemaVersion": "int",
+        "ClockSkewExceeded": "boolean",
+        "CheckedAtUTC": "timestamp"
+      }
+    },
+    "bronze_event_log": {
+      "materialized": true,
+      "grain": "One observed Windows event per immutable collector file version; new collector suppresses overlapping observations by EventKey.",
+      "columns": {
+        "_landing_file": "string",
+        "_landing_file_id": "string",
+        "_ingested_at": "timestamp",
+        "GatewayHostName": "string",
+        "TimeCreated": "timestamp",
+        "EventId": "int",
+        "EventRecordId": {
+          "type": "long",
+          "note": "Native per-channel record ID; null for legacy payloads."
+        },
+        "EventKey": {
+          "type": "string",
+          "note": "SHA256 of host, channel, record ID, timestamp, provider, and event ID; null for legacy payloads."
+        },
+        "LevelDisplayName": "string",
+        "ProviderName": "string",
+        "LogName": "string",
+        "Message": "string",
+        "EventSource": "string",
+        "_partition_date": "date"
       }
     }
   }

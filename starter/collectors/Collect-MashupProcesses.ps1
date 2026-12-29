@@ -41,25 +41,30 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'CollectorHealth.ps1')
+$gatewayHostName = Get-CollectorHostName
 if (-not (Test-Path $OutDir)) { New-Item -ItemType Directory -Path $OutDir -Force | Out-Null }
 
 $patternRegex = ($ProcessPatterns -join '|')
 $logicalCores = [Environment]::ProcessorCount
 
 # --- take two CPU-time snapshots to derive a real interval CPU% ----------------
-function Get-MatchingProcs {
+function Get-MatchingProcess {
     Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $patternRegex }
 }
 
+$collectionErrors = @()
 $snap1 = @{}
-foreach ($p in Get-MatchingProcs) {
-    try { $snap1[$p.Id] = $p.TotalProcessorTime.TotalMilliseconds } catch {}
+foreach ($p in Get-MatchingProcess) {
+    try { $snap1[$p.Id] = $p.TotalProcessorTime.TotalMilliseconds }
+    catch { $collectionErrors += "CPU baseline unavailable for PID $($p.Id)." }
 }
 Start-Sleep -Milliseconds $CpuSampleMs
-$nowUtc = (Get-Date).ToUniversalTime().ToString('o')
+$collectedAtUtc = (Get-Date).ToUniversalTime()
+$nowUtc = $collectedAtUtc.ToString('o')
 
 $records = New-Object System.Collections.Generic.List[object]
-foreach ($p in Get-MatchingProcs) {
+foreach ($p in Get-MatchingProcess) {
     try {
         $cpuMsNow = $p.TotalProcessorTime.TotalMilliseconds
         $cpuMsPrev = if ($snap1.ContainsKey($p.Id)) { $snap1[$p.Id] } else { $cpuMsNow }
@@ -71,22 +76,25 @@ foreach ($p in Get-MatchingProcs) {
         $startTimeUtc = $null
         try { $startTimeUtc = $p.StartTime.ToUniversalTime().ToString('o') } catch { $startTimeUtc = $null }
         $records.Add([pscustomobject]@{
-            CollectedAtUtc   = $nowUtc
-            GatewayObjectId  = $GatewayObjectId
-            HostName         = $env:COMPUTERNAME
-            ProcessId        = $p.Id
-            ProcessName      = $p.Name
-            IsMashupContainer= $isMashup
-            WorkingSetMB     = [math]::Round($p.WorkingSet64 / 1MB, 1)
-            PrivateBytesMB   = [math]::Round($p.PrivateMemorySize64 / 1MB, 1)
-            CpuPercent       = $cpuPctMachine
-            ThreadCount      = $p.Threads.Count
-            HandleCount      = $p.HandleCount
-            StartTimeUtc     = $startTimeUtc
-            LogicalCores     = $logicalCores
-        })
-    } catch {
-        Write-Warning "skip PID $($p.Id): $($_.Exception.Message)"
+                CollectedAtUtc    = $nowUtc
+                GatewayObjectId   = $GatewayObjectId
+                HostName          = $gatewayHostName
+                ProcessId         = $p.Id
+                ProcessName       = $p.Name
+                IsMashupContainer = $isMashup
+                WorkingSetMB      = [math]::Round($p.WorkingSet64 / 1MB, 1)
+                PrivateBytesMB    = [math]::Round($p.PrivateMemorySize64 / 1MB, 1)
+                CpuPercent        = $cpuPctMachine
+                ThreadCount       = $p.Threads.Count
+                HandleCount       = $p.HandleCount
+                StartTimeUtc      = $startTimeUtc
+                LogicalCores      = $logicalCores
+            })
+    }
+    catch {
+        $errMsg = "skip PID $($p.Id): $($_.Exception.Message)"
+        Write-Warning $errMsg
+        $collectionErrors += $errMsg
     }
 }
 
@@ -99,3 +107,10 @@ $outFile = Join-Path $OutDir "MashupProcesses_$stamp.json"
 # newline-delimited JSON (one record per line) -- friendly to the bronze reader
 $records | ForEach-Object { $_ | ConvertTo-Json -Compress } | Set-Content -Path $outFile -Encoding UTF8
 Write-Host "Wrote $($records.Count) process record(s) -> $outFile"
+
+# This collector had no health sidecar at all until now -- silently indistinguishable
+# from a healthy 0-process run whether Get-Process enumeration was denied, the process
+# patterns stopped matching after a gateway upgrade, or it genuinely found nothing.
+Write-CollectorHealth -CollectorName 'Collect-MashupProcesses' -OutputPath $OutDir `
+    -CollectionErrors $collectionErrors -CollectedAtUtc $collectedAtUtc `
+    -RecordCount $records.Count

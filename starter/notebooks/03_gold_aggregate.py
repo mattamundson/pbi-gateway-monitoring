@@ -103,17 +103,26 @@ def build_gold_gateway_health(as_of=None):
     # ── Heartbeat: last seen timestamp per node ─────────────────────────────
     heartbeat = None
     if inv_df is not None:
-        heartbeat = inv_df.filter(F.col("Status") == "Live").groupBy("GatewayObjectId").agg(
-            F.max("CollectedAtUTC").alias("last_heartbeat_utc"),
-            F.last("GatewayClusterName").alias("GatewayClusterName"),
-            F.last("GatewayNodeName").alias("GatewayNodeName"),
-            F.last("Status").alias("status_current"),
-            F.last("Version").alias("Version"),
-        ).withColumn(
-            "heartbeat_age_minutes",
-            (F.lit(now_utc.timestamp()).cast(DoubleType()) -
-             F.unix_timestamp(F.col("last_heartbeat_utc"))) / 60.0
+        eligible = inv_df.filter(
+            F.col("GatewayObjectId").isNotNull() & (F.col("CollectedAtUTC") <= end)
         )
+        # Latest inventory observation and last LIVE observation are separate
+        # concepts. Keep offline/never-live nodes; future observations cannot
+        # affect a historical as-of snapshot.
+        order = Window.partitionBy("GatewayObjectId").orderBy(
+            F.col("CollectedAtUTC").desc(), F.col("Status").asc_nulls_last(),
+            F.col("GatewayClusterName").asc_nulls_last(), F.col("GatewayNodeName").asc_nulls_last(),
+            F.col("Version").asc_nulls_last())
+        latest = (eligible.withColumn("_rank", F.row_number().over(order))
+                  .filter(F.col("_rank") == 1)
+                  .select("GatewayObjectId", "GatewayClusterName", "GatewayNodeName",
+                          F.col("Status").alias("status_current"), "Version", "CollectedAtUTC"))
+        live = eligible.groupBy("GatewayObjectId").agg(
+            F.max(F.when(F.col("Status") == "Live", F.col("CollectedAtUTC"))).alias("last_heartbeat_utc"))
+        heartbeat = latest.join(live, "GatewayObjectId").withColumn(
+            "heartbeat_age_minutes",
+            (F.lit(now_utc).cast("double") - F.col("last_heartbeat_utc").cast("double")) / 60.0
+        ).drop("CollectedAtUTC")
 
     # ── Query counts per node (last 5 min window) ─────────────────────────
     query_stats = None
@@ -131,7 +140,7 @@ def build_gold_gateway_health(as_of=None):
     # ── System counter stats (CPU/mem) ─────────────────────────────────────
     cpu_mem = None
     if sc_df is not None:
-        cpu_mem = sc_df.groupBy("GatewayObjectId").agg(
+        cpu_mem = sc_df.filter((F.col("CounterTimeUTC") > start) & (F.col("CounterTimeUTC") <= end)).groupBy("GatewayObjectId").agg(
             F.avg("GatewayCPUPercent").alias("cpu_pct_avg"),
             F.avg("GatewayMEMKb").alias("mem_kb_avg"),
             F.avg("SystemCPUPercent").alias("system_cpu_avg"),
@@ -141,23 +150,28 @@ def build_gold_gateway_health(as_of=None):
     # ── Disk/spool health ─────────────────────────────────────────────────
     spool_health = None
     if disk_df is not None:
-        spool_health = disk_df.groupBy("GatewayHostName").agg(
-            F.last("FreeSpacePct").alias("spool_free_pct"),
-            F.last("SpoolDirSizeBytes").alias("spool_dir_size_bytes"),
-            F.last("AlertLevel").alias("spool_alert_level"),
-            F.last("StreamBeforeRequestCompletes_Warning").alias("spool_stream_mode_warn"),
-        )
+        spool_rank = Window.partitionBy("_spool_host").orderBy(
+            F.col("CollectedAtUTC").desc(), F.col("FreeSpacePct").asc_nulls_last(),
+            F.col("SpoolDirSizeBytes").desc_nulls_last(), F.col("AlertLevel").asc_nulls_last(),
+            F.col("StreamBeforeRequestCompletes_Warning").desc_nulls_last())
+        spool_health = (disk_df.filter(F.col("CollectedAtUTC") <= end)
+            .withColumn("_spool_host", F.lower(F.trim("GatewayHostName")))
+            .filter(F.col("_spool_host").isNotNull() & (F.col("_spool_host") != ""))
+            .withColumn("_rank", F.row_number().over(spool_rank)).filter(F.col("_rank") == 1)
+            .select("_spool_host", F.col("FreeSpacePct").alias("spool_free_pct"),
+                    F.col("SpoolDirSizeBytes").alias("spool_dir_size_bytes"),
+                    F.col("AlertLevel").alias("spool_alert_level"),
+                    F.col("StreamBeforeRequestCompletes_Warning").alias("spool_stream_mode_warn"),
+                    F.col("CollectedAtUTC").alias("spool_observed_utc")))
+
 
     # ── Network stats ─────────────────────────────────────────────────────
     net_stats = None
     if net_df is not None:
-        # Use the timestamp of the NIC measurement. Older silver snapshots lack
-        # this field and must be refreshed before driving current network alerts.
-        if "NetworkSampleUTC" in net_df.columns:
-            sample_time = F.col("NetworkSampleUTC")
-            net_df = net_df.filter((sample_time > start) & (sample_time <= end))
-        else:
-            net_df = net_df.limit(0)
+        # Silver already selected the nearest NIC sample for each query.
+        event_time = F.col("QueryExecutionEndTimeUTC")
+        net_df = net_df.filter((event_time > start) & (event_time <= end)
+                               & (F.col("NetworkSampleUTC") <= end))
         net_stats = net_df.groupBy("GatewayObjectId").agg(
             F.avg("BytesTotalPerSec_max").alias("nic_bytes_per_sec_avg"),
             F.avg("LatencyMs_PBIRelay").alias("latency_ms_avg"),
@@ -183,15 +197,26 @@ def build_gold_gateway_health(as_of=None):
     if spool_health is not None:
         health = health.join(
             spool_health,
-            health["GatewayNodeName"] == spool_health["GatewayHostName"],
+            F.lower(F.trim(health["GatewayNodeName"])) == spool_health["_spool_host"],
             how="left"
-        ).drop("GatewayHostName")
+        ).drop("_spool_host")
 
     if net_stats is not None:
         health = health.join(net_stats, on="GatewayObjectId", how="left")
 
+    optional = {
+        "query_count_5min": "long", "error_count_5min": "long", "duration_avg_ms": "double",
+        "duration_p95_ms": "double", "error_rate_pct": "double", "cpu_pct_avg": "double",
+        "mem_kb_avg": "double", "system_cpu_avg": "double", "last_counter_utc": "timestamp",
+        "spool_free_pct": "double", "spool_dir_size_bytes": "long", "spool_alert_level": "string",
+        "spool_stream_mode_warn": "boolean", "spool_observed_utc": "timestamp", "nic_bytes_per_sec_avg": "double",
+        "latency_ms_avg": "double", "latency_ms_p95": "double", "network_utilization_pct_avg": "double",
+    }
+    for name, dtype in optional.items():
+        if name not in health.columns:
+            health = health.withColumn(name, F.lit(None).cast(dtype))
     health = health.withColumn("_computed_at_utc", F.current_timestamp()) \
-                   .withColumn("_partition_date", F.to_date(F.col("last_heartbeat_utc")))
+                   .withColumn("_partition_date", F.to_date(end))
 
     write_gold(health, "gold_gateway_health", partition_cols=["_partition_date"])
 
@@ -200,6 +225,51 @@ def build_gold_gateway_health(as_of=None):
 # GOLD 2: gold_query_performance
 # Per-datasource hourly aggregates for the Query Saturation report page
 # ─────────────────────────────────────────────────────────────────────────────
+def build_gold_query_windows(as_of=None):
+    """Reconcile completed windows through the cutoff; preserve newer windows on replay."""
+    queries = read_silver("silver_query_execution")
+    if queries is None:
+        return
+    cutoff = F.lit(as_of or datetime.now(timezone.utc))
+    windows = (
+        queries.filter(F.col("GatewayObjectId").isNotNull() & F.col("QueryExecutionEndTimeUTC").isNotNull())
+        .groupBy("GatewayObjectId", F.window("QueryExecutionEndTimeUTC", "5 minutes"))
+        .agg(F.count("*").alias("query_count_5min"),
+             F.sum(F.when(F.col("Success") == False, 1).otherwise(0)).alias("error_count_5min"),
+             F.avg("QueryExecutionDuration").alias("duration_avg_ms"),
+             F.expr("percentile_approx(QueryExecutionDuration, 0.95)").alias("duration_p95_ms"))
+        .select("*", F.col("window.start").alias("window_start_utc"), F.col("window.end").alias("window_end_utc"))
+        .drop("window").filter(F.col("window_end_utc") <= cutoff)
+        .withColumn("error_rate_pct", F.round(100 * F.col("error_count_5min") / F.col("query_count_5min"), 2))
+    )
+    name = "gold_gateway_query_windows"
+    if _TABLE_FORMAT != "delta":
+        existing = read_silver(name)
+        if existing is None:
+            write_gold(windows, name)
+        else:
+            # Keep the same reconciliation boundary as Delta. Materialize the
+            # combined rows before replacing their Parquet source path.
+            snapshot = windows.unionByName(
+                existing.filter(F.col("window_end_utc") > cutoff)
+            ).localCheckpoint(eager=True)
+            try:
+                write_gold(snapshot, name)
+            finally:
+                snapshot.unpersist()
+        return
+    path = f"{GOLD_PATH}/{name}"
+    windows.limit(0).write.format("delta").mode("ignore").save(path)
+    keys = ["GatewayObjectId", "window_start_utc"]
+    match = " AND ".join(f"t.{key} = s.{key}" for key in keys)
+    unchanged = " AND ".join(f"(t.{c} <=> s.{c})" for c in windows.columns if c not in keys)
+    (DeltaTable.forPath(spark, path).alias("t").merge(windows.alias("s"), match)
+     .whenMatchedUpdateAll(condition=f"NOT ({unchanged})")
+     .whenNotMatchedInsertAll()
+     .whenNotMatchedBySourceDelete(condition=F.col("t.window_end_utc") <= cutoff)
+     .execute())
+
+
 def build_gold_query_performance():
     print("[gold_query_performance] Building...")
 
@@ -252,6 +322,20 @@ def build_gold_query_performance():
 # This implements the load skew detection gap identified in pipeline_critique.md
 # and phase0_scope.md JtBD #7.
 # ─────────────────────────────────────────────────────────────────────────────
+def _latest_inventory(inventory, attributes):
+    """Require one unambiguous most recent state per gateway."""
+    window = Window.partitionBy("GatewayObjectId").orderBy(F.col("CollectedAtUTC").desc())
+    latest = (inventory.select("GatewayObjectId", "CollectedAtUTC", *attributes)
+              .withColumn("_rank", F.dense_rank().over(window))
+              .where("_rank = 1").drop("_rank").distinct())
+    invalid = (latest.groupBy("GatewayObjectId", "CollectedAtUTC").count()
+               .filter("GatewayObjectId IS NULL OR trim(GatewayObjectId) = '' "
+                       "OR CollectedAtUTC IS NULL OR count > 1"))
+    if invalid.take(1):
+        raise ValueError("Invalid or conflicting latest inventory observation")
+    return latest
+
+
 def build_gold_cluster_load():
     print("[gold_cluster_load] Building...")
 
@@ -262,10 +346,10 @@ def build_gold_cluster_load():
         print("[WARN] Missing data for cluster load skew; skipping")
         return
 
-    # Get cluster membership from inventory
-    cluster_map = inv_df.select(
-        "GatewayObjectId", "GatewayClusterId", "GatewayClusterName"
-    ).dropDuplicates(["GatewayObjectId"])
+    # Attribute history to the latest observed fleet. Cluster names are
+    # labels, not keys. An inventory rename must not split one cluster-hour.
+    cluster_map = _latest_inventory(inv_df, ["GatewayClusterId", "GatewayClusterName"])
+    cluster_map = cluster_map.filter(F.trim("GatewayClusterId") != "")
 
     # Query counts per node per hour
     node_hourly = silver_qe.withColumn(
@@ -275,7 +359,10 @@ def build_gold_cluster_load():
      .agg(F.count("*").alias("node_query_count"))
 
     # Compute cluster-level stats for CV
-    cluster_stats = node_hourly.groupBy("GatewayClusterId", "GatewayClusterName", "hour_utc").agg(
+    cluster_stats = node_hourly.groupBy("GatewayClusterId", "hour_utc").agg(
+        F.max("GatewayClusterName").alias("GatewayClusterName"),
+        # Resolve ties by greatest node ID, without joining all winners back.
+        F.max(F.struct("node_query_count", "GatewayObjectId")).alias("_hottest"),
         F.count("GatewayObjectId").alias("node_count"),
         F.avg("node_query_count").alias("node_query_mean"),
         F.stddev("node_query_count").alias("node_query_stddev"),
@@ -299,20 +386,10 @@ def build_gold_cluster_load():
          .otherwise(F.lit("BALANCED"))
     )
 
-    # Identify the hottest node
-    hottest_node = node_hourly.join(
-        cluster_stats.select("GatewayClusterId", "hour_utc", "max_node_queries"),
-        on=["GatewayClusterId", "hour_utc"]
-    ).filter(
-        F.col("node_query_count") == F.col("max_node_queries")
-    ).select(
-        "GatewayClusterId", "hour_utc",
-        F.col("GatewayObjectId").alias("hottest_node_id"),
-        F.col("node_query_count").alias("hottest_node_queries"),
-    )
-
-    cluster_load = cluster_stats.join(
-        hottest_node, on=["GatewayClusterId", "hour_utc"], how="left"
+    cluster_load = (cluster_stats
+        .withColumn("hottest_node_id", F.col("_hottest.GatewayObjectId"))
+        .withColumn("hottest_node_queries", F.col("_hottest.node_query_count"))
+        .drop("_hottest")
     ).withColumn(
         "hottest_node_query_pct",
         F.when(
@@ -416,6 +493,11 @@ def scd2_apply(existing, incoming):
                 out.append(F.col(f"{side}.{c}").alias(c))
         return out
 
+    # Closing a version at or before its start creates a zero/negative interval.
+    if joined.filter(present_cur & present_new & changed_expr &
+                     (F.col("new.valid_from") <= F.col("cur.valid_from"))).take(1):
+        raise ValueError("Changed inventory must be newer than the open version")
+
     # 1. Unchanged, still reporting -> keep the existing open row untouched.
     unchanged = joined.filter(
         present_cur & present_new & ~changed_expr
@@ -460,10 +542,7 @@ def build_gold_dim_gateway():
     if inv_df is None:
         return
 
-    # Latest snapshot per node
-    latest_window = Window.partitionBy("GatewayObjectId").orderBy(F.col("CollectedAtUTC").desc())
-    current_state = inv_df.withColumn("_rn", F.row_number().over(latest_window)) \
-                          .filter(F.col("_rn") == 1).drop("_rn")
+    current_state = _latest_inventory(inv_df, SCD2_TRACKED_COLS)
 
     incoming = current_state.select(
         "GatewayObjectId", "GatewayClusterId", "GatewayClusterName",
@@ -491,10 +570,28 @@ def build_gold_dim_gateway():
 
 
 
-def build_gold_mashup_health():
+    # Direct Lake needs a physical entity with one key on the one-side of both relationships.
+    history = read_silver("gold_dim_gateway")
+    current = history.filter("is_current").select(
+        "GatewayObjectId", "GatewayClusterId", "GatewayClusterName", "GatewayNodeName",
+        F.col("Status").alias("status_current"), "Version")
+    invalid = current.groupBy("GatewayObjectId").count().filter("GatewayObjectId IS NULL OR count > 1")
+    if not invalid.isEmpty():
+        raise ValueError("Current gateway dimension requires one non-null row per gateway")
+    write_gold(current, "gold_dim_gateway_current")
+
+
+def build_gold_mashup_health(as_of=None):
     samples = read_silver("bronze_mashup_processes")
     if samples is not None:
-        write_gold(gold_mashup_health(samples), "gold_mashup_health")
+        end = as_of or datetime.now(timezone.utc)
+        minutes = int(os.environ.get("GATEWAYMON_MASHUP_MAX_AGE_MINUTES", "15"))
+        if minutes < 1:
+            raise ValueError("Mashup freshness must be at least one minute")
+        stamp = F.col("CollectedAtUTC")
+        recent = samples.filter((stamp > F.lit(end - timedelta(minutes=minutes))) & (stamp <= F.lit(end)))
+        latest = recent.withColumn("_latest", F.max(stamp).over(Window.partitionBy("HostName")))
+        write_gold(gold_mashup_health(latest.filter(stamp == F.col("_latest"))), "gold_mashup_health")
 
 
 # ── ENTRY POINT ──────────────────────────────────────────────────────────────
@@ -503,6 +600,7 @@ def build_gold_mashup_health():
 if __name__ == "__main__" or os.environ.get("GATEWAYMON_AUTORUN", "1") != "0":
     print(f"=== 03_gold_aggregate.py starting at {datetime.now(timezone.utc).isoformat()} ===")
     build_gold_gateway_health()
+    build_gold_query_windows()
     build_gold_query_performance()
     build_gold_cluster_load()
     build_gold_dim_gateway()

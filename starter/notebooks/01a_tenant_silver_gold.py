@@ -62,6 +62,16 @@ def transform_inventory(scan_results: list[dict]) -> list[dict]:
     return rows
 
 
+def _utc_seconds(value: str | None) -> str | None:
+    """Keep the existing UTC second-precision contract. Missing times stay null."""
+    if not value or not value.strip():
+        return None
+    parsed = dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+
 def transform_activities(events: list[dict]) -> list[dict]:
     rows: list[dict] = []
     for e in events:
@@ -71,7 +81,7 @@ def transform_activities(events: list[dict]) -> list[dict]:
             "Operation": e.get("Operation"),
             "WorkspaceId": e.get("WorkspaceId"),
             "CapacityId": e.get("CapacityId"),
-            "ActivityDate": (e.get("CreationTime") or "")[:19],
+            "ActivityDate": _utc_seconds(e.get("CreationTime")),
         })
     return rows
 
@@ -88,40 +98,59 @@ def transform_refreshables(refs: list[dict]) -> list[dict]:
             "CapacityId": (r.get("capacity") or {}).get("id"),
             "Status": last.get("status", "Unknown"),
             "duration_seconds": dur,
-            "RefreshDate": (last.get("startTime") or "")[:19],
+            "RefreshDate": _utc_seconds(last.get("startTime")),
         })
     return rows
 
 
-def _duration_seconds(start: str | None, end: str | None) -> float:
+def _duration_seconds(start: str | None, end: str | None) -> float | None:
+    """Unknown and inverted intervals must not depress average refresh times."""
     if not start or not end:
-        return 0.0
+        return None
     try:
         s = dt.datetime.fromisoformat(start.replace("Z", "+00:00"))
         e = dt.datetime.fromisoformat(end.replace("Z", "+00:00"))
-        return max(0.0, (e - s).total_seconds())
-    except Exception:  # noqa: BLE001
-        return 0.0
+        duration = (e - s).total_seconds()
+    except (ValueError, TypeError):
+        return None
+    return duration if duration >= 0 else None
 
 
 # ---------------------------------------------------------------------------
 # I/O — JSON landing (mock/CI) or Delta (cluster)
 # ---------------------------------------------------------------------------
 def _read_bronze_json(table: str) -> list:
+    if _SPARK and not os.getenv("FORCE_JSON_LANDING"):
+        if not spark.catalog.tableExists(table):
+            raise RuntimeError(f"Enabled Bronze input missing: {table}; Gold snapshot not published")
+        # The production extractor writes registered Delta tables, not local
+        # JSON files. Decode each nested record for the existing pure transforms.
+        return [json.loads(record) for record in spark.table(table).toJSON().toLocalIterator()]
     path = os.path.join(LANDING_PATH, f"{table}.json")
     if not os.path.exists(path):
-        print(f"[01a] bronze missing: {path} -> treating as empty")
-        return []
-    return json.load(open(path))
+        raise RuntimeError(f"Enabled Bronze input missing: {table}; Gold snapshot not published")
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+_GOLD_SCHEMAS = {
+    "gold_inventory": "ItemId string, ItemName string, ItemKind string, WorkspaceId string, WorkspaceName string, CapacityId string",
+    "gold_activities": "ActivityId string, UserId string, Operation string, WorkspaceId string, CapacityId string, ActivityDate string",
+    "gold_refreshables": "DatasetId string, DatasetName string, WorkspaceId string, CapacityId string, Status string, duration_seconds double, RefreshDate string",
+}
 
 
 def _write_gold(rows: list[dict], table: str) -> int:
     if _SPARK and not os.getenv("FORCE_JSON_LANDING"):
-        if not rows:
-            print(f"[gold] {table}: 0 rows (table still defined; page renders empty)")
-            return 0
-        df = spark.createDataFrame(rows)
-        df.write.format("delta").mode("overwrite").option("mergeSchema", "true").saveAsTable(table)
+        from pyspark.sql import functions as F
+        from gateway_bronze_lib import write_registered_delta_snapshot
+        # Keep the report contract stable even when a snapshot is empty or a
+        # column contains only nulls. The TMDL dateTime fields require timestamps.
+        df = spark.createDataFrame(rows, _GOLD_SCHEMAS[table])
+        for column in ("ActivityDate", "RefreshDate"):
+            if column in df.columns:
+                df = df.withColumn(column, F.to_timestamp(F.concat(F.col(column), F.lit("Z"))))
+        write_registered_delta_snapshot(spark, df, table)
         print(f"[gold] {table}: wrote {len(rows)} rows (delta)")
         return len(rows)
     os.makedirs(GOLD_PATH, exist_ok=True)
@@ -131,18 +160,26 @@ def _write_gold(rows: list[dict], table: str) -> int:
     return len(rows)
 
 
-def run() -> dict:
-    inv = transform_inventory(_read_bronze_json("bronze_scanner_result"))
-    act = transform_activities(_read_bronze_json("bronze_activity_events"))
-    ref = transform_refreshables(_read_bronze_json("bronze_refreshables"))
-    counts = {
-        "gold_inventory": _write_gold(inv, "gold_inventory"),
-        "gold_activities": _write_gold(act, "gold_activities"),
-        "gold_refreshables": _write_gold(ref, "gold_refreshables"),
-    }
+def run(config: dict | None = None) -> dict:
+    features = (config or {}).get("features") or {}
+    feeds = (
+        ("collectInventory", "bronze_scanner_result", "gold_inventory", transform_inventory),
+        ("collectActivityEvents", "bronze_activity_events", "gold_activities", transform_activities),
+        ("collectRefreshables", "bronze_refreshables", "gold_refreshables", transform_refreshables),
+    )
+    # Validate/read all enabled inputs before publishing any new Gold snapshot.
+    # A missing input is a failure; a present empty input is authoritative.
+    snapshots = {gold: transform(_read_bronze_json(bronze))
+                 for flag, bronze, gold, transform in feeds if features.get(flag, True)}
+    counts = {gold: _write_gold(rows, gold) for gold, rows in snapshots.items()}
     print(f"[01a_tenant_silver_gold] done: {counts}")
     return counts
 
 
 if __name__ == "__main__":
-    run()
+    cfg = {}
+    config_path = os.getenv("CONFIG_PATH")
+    if config_path:
+        with open(config_path, encoding="utf-8") as fh:
+            cfg = json.load(fh)
+    run(cfg)

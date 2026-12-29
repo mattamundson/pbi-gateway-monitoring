@@ -23,7 +23,7 @@ TABLES = DEF / "tables"
 SCHEMA = {
     "gold_gateway_health": [
         ("GatewayObjectId", "string"), ("last_heartbeat_utc", "dateTime"),
-        ("heartbeat_age_minutes", "int64"), ("cpu_pct_avg", "double"),
+        ("heartbeat_age_minutes", "double"), ("status_current", "string"), ("cpu_pct_avg", "double"),
         ("system_cpu_avg", "double"), ("mem_kb_avg", "double"),
         ("spool_free_pct", "double"), ("network_utilization_pct_avg", "double"),
         ("latency_ms_p95", "double"), ("error_rate_pct", "double"),
@@ -105,12 +105,12 @@ def table_tmdl(tname, cols):
     for c, dt in cols:
         lines.append(col_block(c, dt))
         lines.append("\n")
-    # DirectLake partition stub (entity name = the OneLake gold table)
+    entity = "gold_dim_gateway_current" if tname == "gold_dim_gateway" else tname
     lines.append(
         f"\tpartition {tname} = entity\n"
         f"\t\tmode: directLake\n"
         f"\t\tsource\n"
-        f"\t\t\tentityName: {tname}\n"
+        f"\t\t\tentityName: {entity}\n"
         f"\t\t\texpressionSource: DatabaseQuery\n"
     )
     return "".join(lines)

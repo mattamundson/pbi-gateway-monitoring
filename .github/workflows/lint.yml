@@ -4,12 +4,19 @@ on:
   push:
     paths:
       - 'scripts/**.ps1'
+      - 'starter/collectors/**.ps1'
+      - 'starter/deploy/**.ps1'
+      - 'starter/tests/Run-WindowsCollectorValidation.ps1'
       - 'PSScriptAnalyzerSettings.psd1'
       - '.github/workflows/lint.yml'
   pull_request:
     paths:
       - 'scripts/**.ps1'
+      - 'starter/collectors/**.ps1'
+      - 'starter/deploy/**.ps1'
+      - 'starter/tests/Run-WindowsCollectorValidation.ps1'
       - 'PSScriptAnalyzerSettings.psd1'
+      - '.github/workflows/lint.yml'
   workflow_dispatch:
 
 jobs:
@@ -20,25 +27,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install PSScriptAnalyzer
+      - name: Run pinned PSScriptAnalyzer on all operational scripts
         shell: pwsh
-        run: |
-          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
-          Install-Module -Name PSScriptAnalyzer -Force -Scope CurrentUser
-
-      - name: Run analyzer
-        shell: pwsh
-        run: |
-          $settings = Join-Path $PWD 'PSScriptAnalyzerSettings.psd1'
-          $results = Invoke-ScriptAnalyzer -Path ./scripts -Recurse -Settings $settings
-          if ($results) {
-            $results | Format-Table -AutoSize | Out-String | Write-Host
-          } else {
-            Write-Host "No issues found."
-          }
-          # Fail the build only on Error-severity findings; warnings are reported but non-blocking.
-          $errors = $results | Where-Object Severity -eq 'Error'
-          if ($errors) {
-            Write-Host "::error::PSScriptAnalyzer found $($errors.Count) error-severity issue(s)."
-            exit 1
-          }
+        run: ./scripts/lint.ps1 -FailOnWarning

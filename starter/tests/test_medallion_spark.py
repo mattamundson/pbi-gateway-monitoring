@@ -64,21 +64,21 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 
-# ── Environment preflight (mirror run_local_smoke.py; SKIP cleanly if unmet) ──
+# ── Environment preflight (missing prerequisites fail the required check) ──
 def _check_env():
     java_home = os.environ.get("JAVA_HOME", "")
     if not java_home:
-        print("[SKIP] JAVA_HOME not set — cannot start PySpark.")
-        sys.exit(0)
+        print("[FAIL] JAVA_HOME not set — cannot start PySpark.")
+        sys.exit(1)
     jbin = Path(java_home) / "bin"
     if not ((jbin / "java").exists() or (jbin / "java.exe").exists()):
-        print(f"[SKIP] Java binary not found in {jbin}.")
-        sys.exit(0)
+        print(f"[FAIL] Java binary not found in {jbin}.")
+        sys.exit(1)
     try:
         import pyspark  # noqa: F401
     except ImportError:
-        print("[SKIP] pyspark not installed.")
-        sys.exit(0)
+        print("[FAIL] pyspark not installed.")
+        sys.exit(1)
     if os.name == "nt" and not os.environ.get("HADOOP_HOME", ""):
         print(
             "[WARN] HADOOP_HOME not set on Windows — Spark local mode may fail at "
@@ -320,12 +320,13 @@ _DISK_SCHEMA = StructType(
         StructField("SpoolDirSizeBytes", LongType()),
         StructField("AlertLevel", StringType()),
         StructField("StreamBeforeRequestCompletes_Warning", BooleanType()),
+        StructField("CollectedAtUTC", TimestampType()),
     ]
 )
 _disk_rows = [
-    ("GWHOST1", 45.0, 5_000_000, "OK", False),
-    ("GWHOST2", 12.0, 90_000_000, "WARN", True),
-    ("GWHOST3", 60.0, 2_000_000, "OK", False),
+    ("GWHOST1", 45.0, 5_000_000, "OK", False, t(0)),
+    ("GWHOST2", 12.0, 90_000_000, "WARN", True, t(0)),
+    ("GWHOST3", 60.0, 2_000_000, "OK", False, t(0)),
 ]
 bronze_disk = spark.createDataFrame(_disk_rows, _DISK_SCHEMA)
 write_bronze(bronze_disk, "bronze_disk_spool")
@@ -602,6 +603,10 @@ check({(r.RequestId, r.GatewayObjectId) for r in ingested.collect()} == {("a", "
 drift = spark.read.parquet(bronze.BRONZE_PATH + "/bronze_schema_warnings").collect()
 check(len(drift) == 2 and any(r.added_columns == "NewField" and "DataSource" in r.missing_columns
                               for r in drift), "Added and missing source fields persist before normalization")
+
+bronze.ingest_gateway_logs_via_lib()
+check(spark.read.parquet(bronze.BRONZE_PATH + "/bronze_schema_warnings").count() == 2,
+      "Replaying unchanged CSV headers preserves the original two drift observations")
 
 # SUMMARY
 # ═════════════════════════════════════════════════════════════════════════════

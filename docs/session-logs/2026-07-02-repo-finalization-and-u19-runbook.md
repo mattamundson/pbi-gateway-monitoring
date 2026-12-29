@@ -3,7 +3,7 @@
 **Scope:** Wrap up internal-test readiness, make a permanent local clone, restore the marketing
 drafts, and produce a runbook for the one remaining live validation (U19).
 
-> Companion raw transcript: `docs/session-logs/raw/2026-07-02-session-full-transcript.jsonl`
+> Companion raw transcript removed from the current tree to reduce unnecessary public exposure; historical Git objects are retained.
 > (full session JSONL snapshot). This markdown is the readable digest of the same session.
 
 ---
@@ -11,7 +11,7 @@ drafts, and produce a runbook for the one remaining live validation (U19).
 ## Current state
 
 - Repo is **internal-test-ready** and private on GitHub: `github.com/mattamundson/pbi-gateway-monitoring`.
-- **Permanent local clone created:** `C:\Users\mattm\Code\pbi-gateway-monitoring` (was previously only
+- **Permanent local clone created:** `a local repository clone` (was previously only
   an ephemeral scratchpad clone). Tracks `origin/main`, working tree clean.
 - The flagship claim **U19** (identity join) remains **`[Unverified]` / desk-verified** — never run live
   because trial Fabric capacity can't provision the Workspace Monitoring Eventhouse (Session 3 finding).
@@ -43,7 +43,7 @@ drafts, and produce a runbook for the one remaining live validation (U19).
 Drove the real Fabric tenant in-browser to run the flagship pilot. Findings (full detail in
 `LIVE-TENANT-FINDINGS.md`):
 
-- `Gateway-Pilot` had **Workspace Monitoring OFF** — the actual prerequisite gap; enabled it.
+- `YOUR_WORKSPACE` had **Workspace Monitoring OFF** — the actual prerequisite gap; enabled it.
 - Enabling on **trial capacity** created the Eventhouse/KQL DB/Eventstream items but the backend
   **never provisioned** (`Failed to update ingestion for fabric monitoring`; persistent
   `Can't access the Eventhouse`). Root cause: **trial-capacity limit (Pain #3)**, not a code bug.
@@ -56,7 +56,7 @@ Drove the real Fabric tenant in-browser to run the flagship pilot. Findings (ful
 ## Blocked / open
 
 - **U19 live proof** — needs three things assembled at once, none on the assistant:
-  1. Paid **F2+ capacity** on `Gateway-Pilot`.
+  1. Paid **F2+ capacity** on `YOUR_WORKSPACE`.
   2. A semantic model **refreshing through the on-prem gateway** in that workspace.
   3. A **`RequestId`** copied from the gateway host's `QueryStartReport*.csv` (that host is not this
      machine).
@@ -65,9 +65,9 @@ Drove the real Fabric tenant in-browser to run the flagship pilot. Findings (ful
 
 ## Runbook (approved) — prove U19, then pause
 
-Saved at `C:\Users\mattm\.claude\plans\do-you-have-access-cryptic-wadler.md`. Shape:
+Saved at `a local planning artifact (not included)`. Shape:
 
-- **Part A (Amo):** create F2 in Azure Portal → assign `Gateway-Pilot` to it → enable Workspace
+- **Part A (Amo):** create F2 in Azure Portal → assign `YOUR_WORKSPACE` to it → enable Workspace
   Monitoring (should provision on F2, unlike trial).
 - **Part B (Amo):** refresh a gateway-routed model → grab 2–3 RequestIds from the gateway host CSV →
   wait ~15 min.

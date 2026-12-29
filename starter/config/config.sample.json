@@ -48,7 +48,7 @@
     "_errorRateComment": "Gateway query error rate threshold (%) for error-rate-spike alert",
     "networkSaturationThresholdPct": 80.0,
     "_networkComment": "NIC utilization threshold (%) for network-saturation alert (v2, requires Collect-NetworkMetrics.ps1)",
-    "notificationEmails": ["admin@your-org.com"],
+    "notificationEmails": ["gateway-operator@example.com"],
     "teamsWebhookUrl": "",
     "_teamsComment": "Optional: Teams webhook URL for alert notifications. Leave empty to disable."
   },

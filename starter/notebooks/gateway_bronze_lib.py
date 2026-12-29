@@ -139,46 +139,28 @@ def read_gateway_csv(spark, path, rename_map=None):
 
 
 def cast_query_execution(df):
-    """Explicit, null-safe casts. Unparseable -> null (never raises).
-
-    U14: a raw value that is present but unparseable (e.g. "N/A" in a (ms) column)
-    would otherwise be *silently* coerced to null, masking a data-quality problem.
-    We keep the null-on-failure cast (so the job never fails) but ALSO surface every
-    such drop in an additive `_cast_errors` array column listing the offending
-    column names, so silent losses are visible. Existing cast values are unchanged;
-    this only ADDS the error column (low blast radius). The detection rule is
-    mirrored Spark-free in `cast_error_columns()` below and unit-tested there.
-    """
+    """Keep malformed values as flagged nulls, including under ANSI mode."""
     err_cols = []
-    # Pass 1: detect cast failures from the ORIGINAL raw strings (before overwriting).
-    for c, target in [(x, "long") for x in QE_NUMERIC_LONG] + [
-        (x, "double") for x in QE_NUMERIC_DOUBLE
-    ]:
-        if c in df.columns:
-            raw = F.trim(F.col(c).cast("string"))
-            marker = f"_casterr_{c}"
-            df = df.withColumn(
-                marker,
-                F.when(
-                    raw.isNotNull() & (raw != "") & F.col(c).cast(target).isNull(),
-                    F.lit(c),
-                ),
-            )
-            err_cols.append(marker)
-    # Pass 2: apply the casts.
-    for c in QE_NUMERIC_LONG:
-        if c in df.columns:
-            df = df.withColumn(c, F.col(c).cast("long"))
-    for c in QE_NUMERIC_DOUBLE:
-        if c in df.columns:
-            df = df.withColumn(c, F.col(c).cast("double"))
-    for c in QE_TIMESTAMPS:
-        if c in df.columns:
-            df = df.withColumn(c, F.to_timestamp(F.col(c)))
+    targets = ([(c, "bigint") for c in QE_NUMERIC_LONG]
+               + [(c, "double") for c in QE_NUMERIC_DOUBLE]
+               + [(c, "timestamp") for c in QE_TIMESTAMPS])
+    # Only the fixed schema allowlist above supplies SQL identifiers and types.
+    for c, target in targets:
+        if c not in df.columns:
+            continue
+        raw = F.trim(F.col(c).cast("string"))
+        parsed = F.expr(f"try_cast(`{c}` AS {target})")
+        marker = f"_casterr_{c}"
+        df = df.withColumn(marker, F.when((raw != "") & parsed.isNull(), F.lit(c)))
+        df = df.withColumn(c, parsed)
+        err_cols.append(marker)
     if "Success" in df.columns:
-        df = df.withColumn(
-            "Success", F.lower(F.col("Success")).isin("true", "1", "yes")
-        )
+        token = F.lower(F.trim(F.col("Success").cast("string")))
+        yes, no = token.isin("true", "1", "yes"), token.isin("false", "0", "no")
+        invalid = token.isNotNull() & ~token.isin("", "none", "null", "nan") & ~yes & ~no
+        df = df.withColumn("_casterr_Success", F.when(invalid, F.lit("Success")))
+        err_cols.append("_casterr_Success")
+        df = df.withColumn("Success", F.when(yes, True).when(no, False))
     # Fold the per-column markers into one array<string>, dropping the null (no-error) slots.
     if err_cols:
         arr = F.array(*[F.col(x) for x in err_cols])
@@ -432,6 +414,23 @@ def read_table_strict(spark, path: str, table_name: str, fmt: str = "delta"):
             f"one -- continuing would publish a result silently missing this "
             f"input. Original error: {type(exc).__name__}: {exc}"
         ) from exc
+
+
+def write_registered_delta_snapshot(spark, df, table_name):
+    """Create a registered Delta table, or transactionally replace its snapshot.
+
+    Resolve the existing Delta location rather than dropping/recreating the
+    table. OSS Delta's V2 catalog can reject saveAsTable(mode='overwrite') as
+    unsupported truncate; the Delta path writer preserves table registration.
+    """
+    from delta.tables import DeltaTable
+
+    if not spark.catalog.tableExists(table_name):
+        df.write.format("delta").mode("errorifexists").saveAsTable(table_name)
+        return
+    location = DeltaTable.forName(spark, table_name).detail().select("location").first()[0]
+    df.write.format("delta").mode("overwrite").option("overwriteSchema", "true").save(location)
+    spark.catalog.refreshTable(table_name)
 
 
 def gold_mashup_health(df, runaway_working_set_mb=6000.0):

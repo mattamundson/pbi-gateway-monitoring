@@ -31,7 +31,7 @@ contention. See `DECISIONS.md` **D10**.
 
 | Resource | Value |
 |---|---|
-| Resource group | `rg-gatewaymon-dev` |
+| Resource group | `YOUR_RESOURCE_GROUP` |
 | Databricks workspace | `dbw-gatewaymon-dev` (Central US, Trial Premium, Hybrid, Secure Cluster Connectivity = Yes, no custom VNet) |
 | Unity Catalog | `dbw_gatewaymon_dev` → schemas `bronze` / `silver` / `gold` |
 | App registration (SPN) | `sp-gatewaymon-dbx-dev` (single-tenant, no redirect URI) |
