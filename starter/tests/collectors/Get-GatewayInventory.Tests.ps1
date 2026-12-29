@@ -248,6 +248,36 @@ Describe 'Get-GatewayInventory' {
             $run.Result.CollectionErrors.Count | Should -BeGreaterThan 0 -Because 'silence here is exactly what hid the missing-cmdlet bug for this collector''s entire life'
         }
 
+        It 'reports null membership as an incomplete empty cluster with a single error array' {
+            Set-CommonMocks
+            $cluster = New-FakeCluster
+            $cluster.MemberGateways = $null
+            Mock -CommandName Get-DataGatewayCluster -MockWith { @($cluster) }
+            $run = Invoke-Collector -Params @{ CheckDatasourceStatus = $false }
+            $run.Result.InventoryComplete | Should -BeFalse
+            $run.Result.NodeCount | Should -BeNullOrEmpty
+            $run.Result.Inventory.Count | Should -Be 0
+            $health = Get-Health $run.OutputDir
+            $health.Status | Should -Be 'DEGRADED'
+            $health.ErrorCount | Should -Be 1
+            ($health.CollectionErrors -is [array]) | Should -BeTrue
+            $health.CollectionErrors[0] | Should -Match 'returned 0 member gateways'
+        }
+
+        It 'preserves members after a null entry without reporting a complete total' {
+            Set-CommonMocks
+            $cluster = New-FakeCluster
+            $cluster.MemberGateways = @($null, (New-FakeMember -Name 'survivor'))
+            Mock -CommandName Get-DataGatewayCluster -MockWith { @($cluster) }
+            $run = Invoke-Collector -Params @{ CheckDatasourceStatus = $false }
+            $run.Result.InventoryComplete | Should -BeFalse
+            $run.Result.NodeCount | Should -BeNullOrEmpty
+            $run.Result.Inventory.Count | Should -Be 1
+            $run.Result.Inventory[0].GatewayNodeName | Should -Be 'survivor'
+            $run.Result.CollectionErrors[0] | Should -Match 'null member'
+            (Get-Health $run.OutputDir).Status | Should -Be 'DEGRADED'
+        }
+
         It 'exits 1 when the DataGateway module is not installed' {
             Mock -CommandName Get-Module -MockWith { $null } -ParameterFilter { $Name -eq 'DataGateway' }
 

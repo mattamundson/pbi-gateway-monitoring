@@ -189,7 +189,12 @@ try {
             #
             # No extra call is needed: Get-DataGatewayCluster already returns
             # MemberGateways (IEnumerable<MemberGateway>) on the cluster object.
-            $members = @($cluster.MemberGateways)
+            # @($null) has one element. Treat a null collection as empty
+            # while preserving valid observations from a partial collection.
+            $members = @()
+            if ($null -ne $cluster.MemberGateways) {
+                $members = @($cluster.MemberGateways)
+            }
 
             if ($members.Count -eq 0) {
                 # A cluster with no members is either a genuinely empty cluster or
@@ -203,6 +208,13 @@ try {
             }
 
             foreach ($member in $members) {
+                if ($null -eq $member) {
+                    $inventoryComplete = $false
+                    $errMsg = "Cluster '$($cluster.Name)' returned a null member gateway."
+                    Write-Warning $errMsg
+                    $collectionErrors += $errMsg
+                    continue
+                }
                 # Grade this node's installed version against the supported ladder
                 # and its own ExpiryDate. This is the version-expiry signal that
                 # was entirely absent -- Expired / ExpiringSoon / Stale / Behind /
@@ -261,8 +273,8 @@ try {
         # ---------------------------------------------------------------------------
         # Datasource status check (for credential drift detection -- Pain #10)
         # REST: GET /gateways/{clusterId}/datasources/{datasourceId}/status
-        # [Unverified] Get-DataGatewayClusterDatasource cmdlet existence and
-        #              exact parameter names require Phase 5 validation.
+        # Windows CI checks the locked command signatures. Live probe behavior
+        # still depends on tenant permissions and gateway availability.
         # ---------------------------------------------------------------------------
         if ($CheckDatasourceStatus) {
             try {
