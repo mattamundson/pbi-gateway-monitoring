@@ -4,7 +4,7 @@ The [workflow history](https://github.com/mattamundson/pbi-gateway-monitoring/ac
 
 | Surface | Evidence available | Still unverified |
 |---|---|---|
-| Python 3.12, Spark 3.5.10, Delta 3.2.1, JDK 17 | Linux synthetic integration and replay suites | Managed Fabric runtime and throughput |
+| Python 3.12, Spark 3.5.10, Delta 3.3.3, JDK 17 | Linux synthetic integration and replay suites | Managed Fabric runtime and throughput |
 | Windows, PowerShell ≥7.4, DataGateway 3000.318.6, MicrosoftPowerBIMgmt 1.3.84 | Module import, command contracts, Pester results | Gateway binary version, service identity, real counters and tenant calls |
 | Kusto.Language 12.4.1 | Semantic analysis against a declared schema, typo control | Real table schema, plugin availability, query results and latency |
 | Terraform 1.11.4 and Fabric provider 1.10.0 | Backend-free validation and mocked plan | Authorization, capacity SKU, network policies and cost |
@@ -12,7 +12,7 @@ The [workflow history](https://github.com/mattamundson/pbi-gateway-monitoring/ac
 
 ## Runtime upgrade policy
 
-Keep the Python compatibility harness on the tested Spark 3.5 line. The isolated [Spark 4 proposal](https://github.com/mattamundson/pbi-gateway-monitoring/pull/22) conflicts with Delta 3.2.1. The isolated [Delta 4 proposal](https://github.com/mattamundson/pbi-gateway-monitoring/pull/23) requires a newer Spark runtime. Review a major migration together with Py4J, JDK, the managed runtime target, package hashes, schema compatibility and the complete Delta and Parquet suites. Routine version updates group related Python packages and workflow actions separately.
+Keep the Python compatibility harness on the tested Spark 3.5 line. The isolated [Spark 4 proposal](https://github.com/mattamundson/pbi-gateway-monitoring/pull/22) conflicted with the prior Delta 3.2.1 pin. The isolated [Delta 4 proposal](https://github.com/mattamundson/pbi-gateway-monitoring/pull/23) requires a newer Spark runtime. Review a major migration together with Py4J, JDK, the managed runtime target, package hashes, schema compatibility and the complete Delta and Parquet suites. Routine version updates group related Python packages and workflow actions separately.
 
 ## Pilot record
 
