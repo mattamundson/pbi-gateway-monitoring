@@ -10,6 +10,10 @@ The [workflow history](https://github.com/mattamundson/pbi-gateway-monitoring/ac
 | Terraform 1.11.4 and Fabric provider 1.10.0 | Backend-free validation and mocked plan | Authorization, capacity SKU, network policies and cost |
 | Report source | Reproducible 20-page design, relationship, dependency and layout checks | Desktop binding, DAX evaluation, Direct Lake behavior, accessibility and RLS |
 
+## Runtime upgrade policy
+
+Keep the Python compatibility harness on the tested Spark 3.5 line. The isolated [Spark 4 proposal](https://github.com/mattamundson/pbi-gateway-monitoring/pull/22) conflicts with Delta 3.2.1. The isolated [Delta 4 proposal](https://github.com/mattamundson/pbi-gateway-monitoring/pull/23) requires a newer Spark runtime. Review a major migration together with Py4J, JDK, the managed runtime target, package hashes, schema compatibility and the complete Delta and Parquet suites. Routine version updates group related Python packages and workflow actions separately.
+
 ## Pilot record
 
 All entries start **unverified**. Record pass, fail or blocked with UTC time, revision, sanitized evidence link, owner and reviewer. A missing result blocks promotion. Record each page and each role separately.

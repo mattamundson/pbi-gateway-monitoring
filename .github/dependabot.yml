@@ -4,6 +4,15 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    # Maintain Spark 3.5 compatibility. Qualify a major runtime migration separately.
+    ignore:
+      - dependency-name: pyspark
+        update-types: ["version-update:semver-major"]
+      - dependency-name: delta-spark
+        update-types: ["version-update:semver-major"]
+    groups:
+      spark-runtime:
+        patterns: ["pyspark", "delta-spark", "py4j"]
   - package-ecosystem: nuget
     directory: /starter/tests/KqlCheck
     schedule:
@@ -12,3 +21,6 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    groups:
+      workflow-actions:
+        patterns: ["*"]
