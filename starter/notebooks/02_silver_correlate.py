@@ -118,21 +118,38 @@ def build_silver_query_execution():
         print("[WARN] bronze_query_execution not found; skipping")
         return
 
-    # Deduplicate QE on (RequestId, QueryTrackingId) — latest wins
-    window_qe = Window.partitionBy("RequestId", "QueryTrackingId").orderBy(
-        F.col("QueryExecutionEndTimeUTC").desc()
-    )
-    qe_dedup = (
-        qe_df.withColumn("_rn", F.row_number().over(window_qe))
-        .filter(F.col("_rn") == 1)
-        .drop("_rn")
-    )
+    keys = ["RequestId", "QueryTrackingId"]
+    end = "QueryExecutionEndTimeUTC"
+    missing = set(keys + [end, "SpoolingTotalDataSize"]) - set(qe_df.columns)
+    if missing:
+        raise ValueError(f"Missing required execution columns: {sorted(missing)}")
+    invalid = (F.col(end).isNull() | F.col("RequestId").isNull() | (F.trim("RequestId") == "")
+               | F.col("QueryTrackingId").isNull() | (F.trim("QueryTrackingId") == ""))
+    if qe_df.where(invalid).take(1):
+        raise ValueError("Query execution requires both identifiers and an end time")
+
+    # A replay can repeat a payload under a different file ID. Provenance
+    # selects a reproducible representative only after payload agreement.
+    by_end = Window.partitionBy(*keys).orderBy(F.col(end).desc())
+    latest = (qe_df.withColumn("_rank", F.dense_rank().over(by_end))
+              .filter("_rank = 1").drop("_rank"))
+    payload = [c for c in qe_df.columns if not c.startswith("_") or c == "_gateway_host"]
+    if (latest.select(*payload).distinct().groupBy(*keys).count().filter("count > 1").take(1)):
+        raise ValueError("Conflicting executions share the latest end time and query key")
+    provenance = [c for c in qe_df.columns if c not in payload]
+    order = [F.to_json(F.struct(*provenance))] if provenance else [F.col(end)]
+    qe_dedup = (latest.withColumn("_rn", F.row_number().over(Window.partitionBy(*keys).orderBy(*order)))
+                .filter("_rn = 1").drop("_rn"))
 
     if qs_df is not None:
-        # RequestId is not unique at query-execution grain. Match the complete
-        # key and retain the most recent QueryStart snapshot.
+        missing = set(keys + ["QueryStartTimeUTC"]) - set(qs_df.columns)
+        if missing:
+            raise ValueError(f"Missing required query start columns: {sorted(missing)}")
         if "artifact_type" not in qs_df.columns and "artifact_kind" in qs_df.columns:
             qs_df = qs_df.withColumnRenamed("artifact_kind", "artifact_type")
+        for name in ("EvaluationContext", "artifact_id", "artifact_type"):
+            if name not in qs_df.columns:
+                qs_df = qs_df.withColumn(name, F.lit(None).cast("string"))
         qs_select = qs_df.select(
             "RequestId", "QueryTrackingId", "QueryStartTimeUTC", "EvaluationContext",
             "artifact_id", "artifact_type",
@@ -230,7 +247,6 @@ def build_silver_triage():
                 how="inner",
             )
             .withColumn("triage_confidence", F.lit("EXACT_REQUESTID"))
-            .withColumn("failure_layer_refresh", F.lit(True))
             .drop("rh_RequestId")
             # Collector replays can repeat or revise a refresh record. Preserve
             # the query grain and choose the nearest service observation, then
@@ -322,10 +338,12 @@ def build_silver_triage():
                 "rh.ServiceExceptionJson",
                 "triage_confidence",
             )
-            .withColumn("failure_layer_refresh", F.col("DatasetId").isNotNull())
         )
 
-        refresh_triage = exact_join.unionByName(tw_join, allowMissingColumns=True)
+        # A successful refresh provides context, never evidence of failure.
+        refresh_triage = exact_join.unionByName(tw_join, allowMissingColumns=True).withColumn(
+            "failure_layer_refresh", F.lower(F.trim("Status")).eqNullSafe("failed")
+        )
     else:
         # No refresh history available — QE failures only
         refresh_triage = triage_base.withColumn(
@@ -360,6 +378,7 @@ def build_silver_triage():
             refresh_triage.alias("tr")
             .join(
                 el_errors.alias("el"),
+                (F.trim("tr._gateway_host") != "") &
                 (F.lower(F.trim(F.col("tr._gateway_host"))) == F.lower(F.trim(F.col("el.GatewayHostName")))) &
                 (F.abs(
                     F.unix_timestamp("tr.qe_end_time") - F.unix_timestamp("el.evt_time")
@@ -463,6 +482,7 @@ def build_silver_identity_attribution():
     # Method 1: EvaluationContext attribution (most reliable)
     qe_with_artifact = silver_qe.select(
         "RequestId",
+        "QueryTrackingId",
         "GatewayObjectId",
         "QueryStartTimeUTC",
         "QueryExecutionEndTimeUTC",
@@ -561,14 +581,18 @@ def build_silver_network_correlated():
     if "_gateway_host" not in silver_qe.columns:
         silver_qe = silver_qe.withColumn("_gateway_host", F.lit(None).cast(StringType()))
 
-    # Use the NIC with highest bandwidth utilization at each collection time
-    # as the "representative" NIC for the gateway (typically the primary LAN adapter)
-    net_agg = net_df.groupBy("GatewayHostName", "CollectedAtUTC").agg(
-        F.max("BytesTotalPerSec").alias("BytesTotalPerSec_max"),
-        F.max("UtilizationPct").alias("UtilizationPct_max"),
-        F.first("LatencyMs_PBIRelay").alias("LatencyMs_PBIRelay"),
-        F.first("CurrentBandwidthBps").alias("CurrentBandwidthBps"),
-    )
+    # Keep all metrics from one observed NIC. Secondary fields resolve
+    # ties deterministically. Retain legacy column names for report clients.
+    order = [F.col(c).desc_nulls_last() for c in (
+        "UtilizationPct", "BytesTotalPerSec", "CurrentBandwidthBps", "LatencyMs_PBIRelay")]
+    rank = Window.partitionBy("GatewayHostName", "CollectedAtUTC").orderBy(*order)
+    net_agg = (net_df.withColumn("GatewayHostName", F.lower(F.trim("GatewayHostName")))
+               .where(F.col("GatewayHostName") != "")
+               .withColumn("_nic_rank", F.row_number().over(rank)).where("_nic_rank = 1")
+               .select("GatewayHostName", "CollectedAtUTC",
+                       F.col("BytesTotalPerSec").alias("BytesTotalPerSec_max"),
+                       F.col("UtilizationPct").alias("UtilizationPct_max"),
+                       "LatencyMs_PBIRelay", "CurrentBandwidthBps"))
 
     # Time-window join: NIC sample within ±5 minutes of query execution end
     NET_WINDOW_SECS = 300  # 5 minutes
@@ -577,7 +601,7 @@ def build_silver_network_correlated():
         silver_qe.alias("qe")
         .join(
             net_agg.alias("net"),
-            (F.col("qe._gateway_host") == F.col("net.GatewayHostName"))
+            (F.lower(F.trim("qe._gateway_host")) == F.col("net.GatewayHostName"))
             & (
                 F.abs(
                     F.unix_timestamp("qe.QueryExecutionEndTimeUTC")

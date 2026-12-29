@@ -170,7 +170,8 @@ def build_gold_gateway_health(as_of=None):
     if net_df is not None:
         # Silver already selected the nearest NIC sample for each query.
         event_time = F.col("QueryExecutionEndTimeUTC")
-        net_df = net_df.filter((event_time > start) & (event_time <= end))
+        net_df = net_df.filter((event_time > start) & (event_time <= end)
+                               & (F.col("NetworkSampleUTC") <= end))
         net_stats = net_df.groupBy("GatewayObjectId").agg(
             F.avg("BytesTotalPerSec_max").alias("nic_bytes_per_sec_avg"),
             F.avg("LatencyMs_PBIRelay").alias("latency_ms_avg"),
@@ -321,6 +322,20 @@ def build_gold_query_performance():
 # This implements the load skew detection gap identified in pipeline_critique.md
 # and phase0_scope.md JtBD #7.
 # ─────────────────────────────────────────────────────────────────────────────
+def _latest_inventory(inventory, attributes):
+    """Require one unambiguous most recent state per gateway."""
+    window = Window.partitionBy("GatewayObjectId").orderBy(F.col("CollectedAtUTC").desc())
+    latest = (inventory.select("GatewayObjectId", "CollectedAtUTC", *attributes)
+              .withColumn("_rank", F.dense_rank().over(window))
+              .where("_rank = 1").drop("_rank").distinct())
+    invalid = (latest.groupBy("GatewayObjectId", "CollectedAtUTC").count()
+               .filter("GatewayObjectId IS NULL OR trim(GatewayObjectId) = '' "
+                       "OR CollectedAtUTC IS NULL OR count > 1"))
+    if invalid.take(1):
+        raise ValueError("Invalid or conflicting latest inventory observation")
+    return latest
+
+
 def build_gold_cluster_load():
     print("[gold_cluster_load] Building...")
 
@@ -331,10 +346,10 @@ def build_gold_cluster_load():
         print("[WARN] Missing data for cluster load skew; skipping")
         return
 
-    # Get cluster membership from inventory
-    cluster_map = inv_df.select(
-        "GatewayObjectId", "GatewayClusterId", "GatewayClusterName"
-    ).dropDuplicates(["GatewayObjectId"])
+    # Attribute history to the latest observed fleet. Cluster names are
+    # labels, not keys. An inventory rename must not split one cluster-hour.
+    cluster_map = _latest_inventory(inv_df, ["GatewayClusterId", "GatewayClusterName"])
+    cluster_map = cluster_map.filter(F.trim("GatewayClusterId") != "")
 
     # Query counts per node per hour
     node_hourly = silver_qe.withColumn(
@@ -344,7 +359,10 @@ def build_gold_cluster_load():
      .agg(F.count("*").alias("node_query_count"))
 
     # Compute cluster-level stats for CV
-    cluster_stats = node_hourly.groupBy("GatewayClusterId", "GatewayClusterName", "hour_utc").agg(
+    cluster_stats = node_hourly.groupBy("GatewayClusterId", "hour_utc").agg(
+        F.max("GatewayClusterName").alias("GatewayClusterName"),
+        # Resolve ties by greatest node ID, without joining all winners back.
+        F.max(F.struct("node_query_count", "GatewayObjectId")).alias("_hottest"),
         F.count("GatewayObjectId").alias("node_count"),
         F.avg("node_query_count").alias("node_query_mean"),
         F.stddev("node_query_count").alias("node_query_stddev"),
@@ -368,20 +386,10 @@ def build_gold_cluster_load():
          .otherwise(F.lit("BALANCED"))
     )
 
-    # Identify the hottest node
-    hottest_node = node_hourly.join(
-        cluster_stats.select("GatewayClusterId", "hour_utc", "max_node_queries"),
-        on=["GatewayClusterId", "hour_utc"]
-    ).filter(
-        F.col("node_query_count") == F.col("max_node_queries")
-    ).select(
-        "GatewayClusterId", "hour_utc",
-        F.col("GatewayObjectId").alias("hottest_node_id"),
-        F.col("node_query_count").alias("hottest_node_queries"),
-    )
-
-    cluster_load = cluster_stats.join(
-        hottest_node, on=["GatewayClusterId", "hour_utc"], how="left"
+    cluster_load = (cluster_stats
+        .withColumn("hottest_node_id", F.col("_hottest.GatewayObjectId"))
+        .withColumn("hottest_node_queries", F.col("_hottest.node_query_count"))
+        .drop("_hottest")
     ).withColumn(
         "hottest_node_query_pct",
         F.when(
@@ -485,6 +493,11 @@ def scd2_apply(existing, incoming):
                 out.append(F.col(f"{side}.{c}").alias(c))
         return out
 
+    # Closing a version at or before its start creates a zero/negative interval.
+    if joined.filter(present_cur & present_new & changed_expr &
+                     (F.col("new.valid_from") <= F.col("cur.valid_from"))).take(1):
+        raise ValueError("Changed inventory must be newer than the open version")
+
     # 1. Unchanged, still reporting -> keep the existing open row untouched.
     unchanged = joined.filter(
         present_cur & present_new & ~changed_expr
@@ -529,10 +542,7 @@ def build_gold_dim_gateway():
     if inv_df is None:
         return
 
-    # Latest snapshot per node
-    latest_window = Window.partitionBy("GatewayObjectId").orderBy(F.col("CollectedAtUTC").desc())
-    current_state = inv_df.withColumn("_rn", F.row_number().over(latest_window)) \
-                          .filter(F.col("_rn") == 1).drop("_rn")
+    current_state = _latest_inventory(inv_df, SCD2_TRACKED_COLS)
 
     incoming = current_state.select(
         "GatewayObjectId", "GatewayClusterId", "GatewayClusterName",

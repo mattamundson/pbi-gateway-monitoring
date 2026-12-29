@@ -122,15 +122,102 @@ class GatewayRegressionTests(unittest.TestCase):
         self.write_table("silver_query_execution", rows, schema)
         return origin
 
+    def test_cluster_hour_tie_and_membership(self):
+        gold = load_notebook("03_gold_aggregate.py", "cluster_hour")
+        at = datetime(2026, 7, 2, 10)
+        self.write_table("silver_query_execution", [("a", at), ("b", at)],
+                         "GatewayObjectId string, QueryExecutionEndTimeUTC timestamp")
+        self.write_table("bronze_gateway_inventory", [
+            ("a", "old", "old name", at - timedelta(hours=1)),
+            ("a", "c", "fleet", at), ("b", "c", "fleet", at)],
+            "GatewayObjectId string, GatewayClusterId string, GatewayClusterName string, CollectedAtUTC timestamp")
+        gold.build_gold_cluster_load()
+        rows = self.read_table("gold_cluster_load").collect()
+        self.assertEqual([(r.GatewayClusterId, r.total_cluster_queries, r.hottest_node_id,
+                           r.hottest_node_query_pct) for r in rows], [("c", 2, "b", 50.0)])
+
+    def test_scd_rejects_conflicts_and_backdated_changes(self):
+        gold = load_notebook("03_gold_aggregate.py", "dimension")
+        at = datetime(2026, 7, 2, 10)
+        schema = ("GatewayObjectId string, GatewayClusterId string, GatewayClusterName string, "
+                  "GatewayNodeName string, Version string, Status string, DatasourceCount long, CollectedAtUTC timestamp")
+        base = ("a", "c", "fleet", "host", "1")
+        self.write_table("bronze_gateway_inventory", [base + ("Live", 1, at)], schema)
+        gold.build_gold_dim_gateway()
+        for samples in [[base + ("Offline", 1, at - timedelta(hours=1))],
+                        [base + ("Offline", 1, at)],
+                        [base + ("Offline", 1, at), base + ("Live", 1, at)]]:
+            with self.subTest(samples=samples):
+                self.write_table("bronze_gateway_inventory", samples, schema)
+                with self.assertRaises(ValueError):
+                    gold.build_gold_dim_gateway()
+                self.assertEqual([r.Status for r in self.read_table("gold_dim_gateway").collect()], ["Live"])
+
+    def test_success_tokens_are_explicit(self):
+        from gateway_bronze_lib import cast_query_execution
+        frame = self.spark.createDataFrame([(" TRUE ",), ("no",), ("unknown",), (None,)], "Success string")
+        rows = cast_query_execution(frame).collect()
+        self.assertCountEqual([(r.Success, r._cast_errors) for r in rows],
+                              [(True, []), (False, []), (None, ["Success"]), (None, [])])
+
+    def test_completed_refresh_is_context_only(self):
+        silver = load_notebook("02_silver_correlate.py", "completed_refresh")
+        at = self.seed_failed_queries()
+        self.write_table("bronze_refresh_history", [("req", "d", "w", "Completed", at, at, None)],
+                         "RequestId string, DatasetId string, WorkspaceId string, Status string, StartTime timestamp, EndTime timestamp, ServiceExceptionJson string")
+        silver.build_silver_triage()
+        rows = self.read_table("silver_triage").collect()
+        self.assertEqual([(r.triage_confidence, r.failure_layer) for r in rows],
+                         [("EXACT_REQUESTID", "GATEWAY_LOG_ERROR")] * 2)
+
+    def test_file_checkpoint_limits_collected_history(self):
+        from pyspark.sql import DataFrame
+        from unittest.mock import patch
+        bronze = load_notebook("01_bronze_ingest.py", "checkpoint")
+        schema = "_landing_file_id string, shard int"
+        self.write_table("bronze_example", [(str(i), 1) for i in range(32)], schema)
+        batch = self.spark.createDataFrame([("0", 1), ("new", 1), ("new", 1)], schema)
+        collect = DataFrame.collect
+
+        def bounded(frame):
+            rows = collect(frame)
+            if frame.columns == ["_landing_file_id"]:
+                self.assertLessEqual(len(rows), 2)
+            return rows
+
+        with patch.object(DataFrame, "collect", bounded):
+            bronze._write_bronze_delta(batch, "bronze_example", [])
+        self.assertEqual(self.read_table("bronze_example").count(), 34)
+
+    def test_execution_keys_conflicts_and_sparse_context(self):
+        silver = load_notebook("02_silver_correlate.py", "sparse_context")
+        at = datetime(2026, 7, 2, 10)
+        schema = "RequestId string, QueryTrackingId string, QueryExecutionEndTimeUTC timestamp, SpoolingTotalDataSize long"
+        row = ("req", "id", at, 0)
+        for bad in [(None, "id", at, 0), ("req", " ", at, 0), ("req", "id", at, 5)]:
+            with self.subTest(bad=bad):
+                self.write_table("bronze_query_execution", [row, bad], schema)
+                with self.assertRaises(ValueError):
+                    silver.build_silver_query_execution()
+        self.write_table("bronze_query_execution", [row, row], schema)
+        self.write_table("bronze_query_start", [("req", "id", at)],
+                         "RequestId string, QueryTrackingId string, QueryStartTimeUTC timestamp")
+        silver.build_silver_query_execution()
+        self.assertEqual([r.artifact_id for r in self.read_table("silver_query_execution").collect()], [None])
+
     def test_network_correlation_keeps_both_tracking_ids(self):
         silver = load_notebook("02_silver_correlate.py", "regression_silver_network")
         origin = self.seed_failed_queries()
-        self.write_table("bronze_network_metrics", [("host-a", origin, 1000.0, 10.0, 5.0, 10000.0)],
+        self.write_table("bronze_network_metrics", [("host-a", origin, 1000.0, 10.0, 5.0, 10000.0),
+                         (" HOST-A ", origin, 800.0, 20.0, 3.0, 4000.0)],
                          "GatewayHostName string, CollectedAtUTC timestamp, BytesTotalPerSec double, UtilizationPct double, LatencyMs_PBIRelay double, CurrentBandwidthBps double")
         silver.build_silver_network_correlated()
         result = self.read_table("silver_network_correlated")
         self.assertEqual(result.count(), 2, "A shared RequestId must not collapse two query executions")
         self.assertEqual({r.QueryTrackingId for r in result.collect()}, {"track-a", "track-b"})
+
+        self.assertEqual({(r.BytesTotalPerSec_max, r.UtilizationPct_max, r.LatencyMs_PBIRelay,
+                           r.CurrentBandwidthBps) for r in result.collect()}, {(800.0, 20.0, 3.0, 4000.0)})
 
     def test_triage_keeps_both_tracking_ids_and_matches_same_host(self):
         silver = load_notebook("02_silver_correlate.py", "regression_silver_triage")
@@ -171,9 +258,15 @@ class GatewayRegressionTests(unittest.TestCase):
             ("gw", "future", "host", "Live", "3", at + timedelta(minutes=20)),
             ("never", "new", "never", "Offline", "1", at + timedelta(minutes=1)),
         ], "GatewayObjectId string, GatewayClusterName string, GatewayNodeName string, Status string, Version string, CollectedAtUTC timestamp")
+        self.write_table("silver_network_correlated", [
+            ("gw", at, at, 50., 1., 2.),  # lower query boundary is exclusive
+            ("gw", at + timedelta(minutes=1), at, 10., 2., 8.),
+            ("gw", at + timedelta(minutes=4), at + timedelta(minutes=6), 90., 4., 10.)],
+            "GatewayObjectId string, QueryExecutionEndTimeUTC timestamp, NetworkSampleUTC timestamp, BytesTotalPerSec_max double, LatencyMs_PBIRelay double, UtilizationPct_max double")
         gold.build_gold_gateway_health(as_of=at + timedelta(minutes=5))
         rows = {r.GatewayObjectId:r for r in self.read_table("gold_gateway_health").collect()}
         self.assertEqual(set(rows), {"gw", "never"})
+        self.assertEqual(rows["gw"].nic_bytes_per_sec_avg, 10.0)
         self.assertEqual((rows["gw"].status_current, rows["gw"].Version, rows["gw"].GatewayClusterName), ("Offline","2","new"))
         self.assertEqual(rows["gw"].heartbeat_age_minutes, 5.0)
         self.assertIsNone(rows["never"].last_heartbeat_utc)
@@ -249,6 +342,10 @@ class GatewayRegressionTests(unittest.TestCase):
         silver.build_silver_query_execution()
         self.assertEqual({(r.QueryTrackingId,r.artifact_id) for r in self.read_table("silver_query_execution").collect()},
                          {("track-a","artifact-a"),("track-b","artifact-b")})
+
+        silver.build_silver_identity_attribution()
+        self.assertEqual({r.QueryTrackingId for r in self.read_table("silver_identity_attribution").collect()},
+                         {"track-a", "track-b"})
 
     def test_raw_query_start_uses_silver_artifact_contract(self):
         import csv

@@ -66,6 +66,17 @@ def main():
     check("EvaluationContext (base64 + direct JSON) yielded artifact_id",
           got_ids > 0)
 
+    # Runtime upgrades can enable ANSI mode. Malformed values must still
+    # be distinguished from absent fields without failing the entire file.
+    spark.conf.set("spark.sql.ansi.enabled", "true")
+    malformed = spark.createDataFrame(
+        [("unreadable", "bad date", "unknown", None)],
+        "QueryExecutionDuration string, QueryExecutionEndTimeUTC string, Success string, DiskRead string")
+    row = lib.cast_query_execution(malformed).first()
+    check("ANSI casts retain flagged nulls",
+          set(row._cast_errors) == {"QueryExecutionDuration", "QueryExecutionEndTimeUTC", "Success"}
+          and row.QueryExecutionDuration is None and row.QueryExecutionEndTimeUTC is None
+          and row.Success is None and row.DiskRead is None)
     spark.stop()
     print(f"\n{'='*48}")
     if FAILS:

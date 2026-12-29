@@ -337,7 +337,12 @@ def _cast_value(val: str, col_type):
         elif isinstance(col_type, DoubleType):
             return float(val), True
         elif isinstance(col_type, BooleanType):
-            return val.strip().lower() in ("true", "1", "yes"), True
+            token = val.strip().lower()
+            if token in ("true", "1", "yes"):
+                return True, True
+            if token in ("false", "0", "no"):
+                return False, True
+            return None, False
         elif isinstance(col_type, TimestampType):
             # Gateway timestamps are UTC ISO8601 or "YYYY-MM-DD HH:MM:SS"
             # Return as string; Spark timestamp cast handles both formats
@@ -701,16 +706,20 @@ def _write_bronze_delta(df, table_name: str, partition_cols: list):
         # Internal tables (e.g. schema observations) have their own reconciliation.
         append(df)
         return
-    if df.filter(F.col("_landing_file_id").isNull()).limit(1).count():
+    pending = {r[0] for r in df.select("_landing_file_id").distinct().collect()}
+    if not pending:
+        return
+    if None in pending:
         raise ValueError(f"{table_name}: source file provenance missing; refusing uncheckpointed append")
-    pending = [r[0] for r in df.select("_landing_file_id").distinct().collect()]
     existing = read_table_strict(spark, table_path, table_name, _TABLE_FORMAT)
     completed = set()
     if existing is not None and "_landing_file_id" in existing.columns:
-        completed = {r[0] for r in existing.select("_landing_file_id").distinct().collect()}
-    for file_id in sorted(set(pending) - completed):
+        # Bound driver results by staged files, even after years of ingestion.
+        matches = existing.select("_landing_file_id").where(F.col("_landing_file_id").isin(sorted(pending)))
+        completed = {r[0] for r in matches.distinct().collect()}
+    for file_id in sorted(pending - completed):
         append(df.filter(F.col("_landing_file_id") == file_id), file_id)
-    print(f"[INFO] {table_name}: {len(set(pending) - completed)} new file versions; {len(set(pending) & completed)} already ingested")
+    print(f"[INFO] {table_name}: {len(pending - completed)} new file versions; {len(completed)} already ingested")
 
 
 _INTERNAL_COLS = {

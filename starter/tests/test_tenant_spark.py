@@ -143,6 +143,11 @@ def main():
         check("good numeric parses, not flagged", _v == 3.14 and _ok is True)
         _v, _ok = _bi._cast_value("", _dbl)
         check("empty is legitimate null, not flagged", _v is None and _ok is True)
+        check("null sentinel is valid", _bi._cast_value("null", _dbl) == (None, True))
+        from pyspark.sql.types import BooleanType
+        for token, expected in [(" TRUE ", (True, True)), ("no", (False, True)),
+                                ("unknown", (None, False)), ("", (None, True))]:
+            check(f"Success token {token!r}", _bi._cast_value(token, BooleanType()) == expected)
     except Exception as e:  # noqa: BLE001
         check(f"U14 cast checks loadable ({e})", False)
 
