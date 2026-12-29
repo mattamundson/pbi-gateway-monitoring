@@ -145,7 +145,7 @@ jobs:
       # Spark 3.5 requires JDK 8/11/17 — it FAILS on JDK 21+ with
       # "getSubject is not supported". Pin JDK 17 explicitly.
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '17'
