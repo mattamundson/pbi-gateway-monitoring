@@ -228,6 +228,23 @@ def _make_spark():
     )
 
 
+_observed = {}
+
+
+def verify_snapshot():
+    if os.environ.get("GATEWAYMON_SIM_OUT"):
+        print("Custom fixture directory, skipping seed-42 snapshot")
+        return
+    with open(os.path.join(_HERE, "golden_snapshot.json"), encoding="utf8") as f:
+        expected = json.load(f)
+    for name, target in expected.items():
+        observed = _observed.get(name)
+        tolerance = 1e-6 if name.endswith("_cv") else 0
+        _assert(observed is not None and abs(observed-target) <= tolerance,
+                f"Snapshot mismatch for {name}: expected {target}, observed {observed}")
+    print("Seed-42 snapshot matched", _observed)
+
+
 def _ensure_sim_data():
     if os.path.isfile(QE_CSV):
         return
@@ -295,6 +312,7 @@ def validate_bronze(spark):
 
         cast_errs = qe_df.filter(F.size(F.col("_cast_errors")) > 0).count()
         notes.append(f"Rows with cast errors: {cast_errs}  (expected 0 for clean sim data)")
+        _observed.update(queries=qe_count, cast_errors=cast_errs)
         _assert(cast_errs == 0, f"Cast errors: {cast_errs}")
 
         _record("bronze", "Bronze ingest (read_gateway_csv + cast)", True, notes)
@@ -366,6 +384,7 @@ def validate_identity_join(spark, qe_df, ws_df):
             f"{IDENTITY_MATCH_RATE_HI:.0%}]"
         )
 
+        _observed.update(matched=matched, match_rate_pct=match_rate*100)
         _assert(matched > 0, "Identity join produced zero rows")
         _assert(
             IDENTITY_MATCH_RATE_LO <= match_rate <= IDENTITY_MATCH_RATE_HI,
@@ -433,6 +452,7 @@ def validate_artifact_identity(spark, qs_df):
         notes.append(f"Rows with EvaluationContext: {total - no_ctx}")
         notes.append(f"artifact_id populated: {with_id}")
 
+        _observed.update(evaluation_context_ids=with_id)
         _assert(with_id > 0, "No artifact_id values produced")
         _assert(with_id <= total - no_ctx + 2,
                 f"artifact_id ({with_id}) > non-empty ctx ({total - no_ctx})")
@@ -526,6 +546,8 @@ def validate_triage_join(spark, qe_df):
             )
         )
         tw_count = tw_join.filter(F.col("triage_confidence") == "TIME_WINDOW").count()
+        _observed.update(failed_queries=failed_total, exact=exact_count, time_window=tw_count,
+                         gateway_only=tw_join.filter(F.col("triage_confidence") == "GATEWAY_ONLY").count())
         notes.append(f"Level-2 (TIME_WINDOW) triage matches: {tw_count}")
 
         # Level 3: OS-event correlation via SystemCounter high-CPU
@@ -614,6 +636,7 @@ def validate_mashup(spark):
         print("\n  [Simulated] Mashup health per gateway node:")
         health.show(truncate=60)
 
+        _observed.update(runaway_groups=runaway_nodes)
         _assert(runaway_nodes >= 1, "No runaway containers detected")
 
         _record("pain5_mashup",
@@ -658,6 +681,8 @@ def validate_fleet_rollup(spark, qe_df):
         node_load.show()
 
         node_count = node_load.count()
+        _observed.update(node_load_population_cv=node_load.agg(
+            F.stddev_pop("total_queries") / F.avg("total_queries")).first()[0])
         _assert(node_count == 3, f"Expected 3 nodes, got {node_count}")
 
         stats = node_load.agg(
@@ -739,6 +764,7 @@ def main():
     validate_fleet_rollup(spark, qe_df)
 
     spark.stop()
+    verify_snapshot()
 
     print("\n" + "=" * 68)
     print("FINAL SUMMARY  [Simulated -- not tenant-verified]")

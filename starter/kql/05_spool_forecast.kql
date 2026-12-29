@@ -6,4 +6,7 @@ bronze_disk_spool
     on CollectedAtUTC from cutoff-6h to cutoff+30m step 5m by GatewayHostName
 | where array_index_of(free, -1.0, 0, 72) == -1
 | extend forecast=series_decompose_forecast(free,6,0,'linefit')
-| project GatewayHostName, min_forecast_free_gb=array_min(array_slice(forecast,72,77)), forecast_horizon_minutes=30
+| mv-expand projected=array_slice(forecast,72,77) to typeof(double)
+| summarize min_forecast_free_gb=min(projected), points=countif(isnotnull(projected)) by GatewayHostName
+| where points == 6
+| project GatewayHostName, min_forecast_free_gb, forecast_horizon_minutes=30

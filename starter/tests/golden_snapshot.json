@@ -1,0 +1,13 @@
+{
+  "queries": 200,
+  "cast_errors": 0,
+  "matched": 175,
+  "match_rate_pct": 87.5,
+  "evaluation_context_ids": 153,
+  "failed_queries": 43,
+  "exact": 36,
+  "time_window": 1,
+  "gateway_only": 6,
+  "runaway_groups": 2,
+  "node_load_population_cv": 0.14352700094407322
+}

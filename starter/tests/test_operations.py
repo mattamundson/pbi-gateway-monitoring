@@ -78,5 +78,119 @@ class Handoff(unittest.TestCase):
         self.assertEqual(len(list(self.sink.root.iterdir())), 1)
 
 
+import controls as c
+import shadow as sh
+import random
+
+
+class Shadow(unittest.TestCase):
+    def setUp(self):
+        self.db = sh.connect()
+        self.addCleanup(self.db.close)
+
+    def test_rules_and_replay(self):
+        first = sh.simulate(self.db)
+        self.assertEqual(first, sh.simulate(self.db))
+        self.assertEqual(first["credential-drift"]["simulated_seconds_from_first_breach"], 1800)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM gold_alert_log").fetchone()[0], 7)
+        rule = "network-saturation"
+        base, delta = sh.CASES[rule]
+        bad = base | delta
+        self.assertFalse(sh.replay(self.db, rule, "b", [(0,bad),(300,base),(600,bad),(1200,bad),(1500,bad)], 300))
+        key = first[rule]["alert_id"]
+        with self.assertRaises(ValueError):
+            sh.verdict(self.db, key, "TP", "unconfirmed", "absent")
+        sh.verdict(self.db, key, "FP", "false signal")
+        with self.assertRaises(ValueError):
+            sh.verdict(self.db, key, "FP", "duplicate")
+        stats = sh.score(self.db, rule, 0, 40*86400)
+        self.assertEqual(stats["precision"]["rate"], 0)
+        self.assertIsNone(stats["recall"])
+        self.assertFalse(stats["canary_review"])
+        alert = self.db.execute("SELECT * FROM gold_alert_log WHERE alert_id=?", (key,)).fetchone()
+        packet = c.explain(alert, sh.RULES[rule])
+        self.assertEqual(packet["root_cause"], "unconfirmed")
+        self.assertNotIn("resolution_notes", packet)
+
+    def test_independent_denominator_and_wilson_gates(self):
+        rule = "gateway-offline"
+        for i in range(201):
+            self.db.execute("INSERT INTO incidents VALUES(?,?,?,?,?)", (str(i),rule,"a",i,"ticket"))
+            if i < 200:
+                key = sh.fire(self.db, rule, "a", i, {})
+                sh.verdict(self.db, key, "TP", "reviewed", str(i))
+        def evaluate(days, complete=True):
+            return sh.score(self.db, rule, 0, days*86400, complete=complete)
+        self.assertFalse(evaluate(29)["canary_review"])
+        self.assertFalse(evaluate(31, False)["canary_review"])
+        self.assertTrue(evaluate(31)["human_action_review"])
+        self.assertEqual(evaluate(31)["recall"]["rate"], 200/201)
+        self.assertLess(sh.interval(30,30)["lower"], .98)
+        sh.fire(self.db, rule, "a", 201, {})
+        self.assertFalse(evaluate(31)["canary_review"])
+        self.assertEqual(evaluate(31)["overdue"], 1)
+
+    def test_gap_protocol_and_percentiles(self):
+        rows = [dict(matched=True), dict(wider_match=True, item="x"), dict(item="x"),
+                dict(workspace="off"), {}, dict(workspace="on", item="y", wider_match=False)]
+        result = sh.classify(rows, {"x":"Paginated","y":"SemanticModel"}, {"off":False,"on":True})
+        self.assertEqual(result["eligible_item_share"], .5)
+        self.assertEqual(result["query_match_rate"], 1/6)
+        self.assertEqual(set(result["breakdown"]), {"MATCH","TIMING","TRUE_GAP","MONITORING_OFF","UNKNOWN","SUSPECT_BUG"})
+        self.assertIsNone(sh.classify([], {}, {})["query_match_rate"])
+        baseline = list(sh.calibrate(("a", "cpu", i) for i in range(1,101)))
+        self.assertEqual([baseline[0][k] for k in ("p1","p50","p90","p99")], [1,50,90,99])
+
+    def test_monitor_failure_and_slo(self):
+        c.run_layer(self.db, "1", "silver", [1], list, lambda: 10)
+        with self.assertRaises(ZeroDivisionError):
+            c.run_layer(self.db, "2", "silver", [1], lambda _: 1/0, lambda: 900)
+        self.assertEqual(c.missed(self.db, ["silver","gold"],909), ["gold"])
+        self.assertEqual(c.missed(self.db, ["silver"],910), ["silver"])
+        self.assertEqual(self.db.execute("SELECT status FROM _pipeline_run_log WHERE run_id='2'").fetchone()[0], "failed")
+        status = c.slo([10]*99+[None], [20]*19+[50], [5,6])
+        self.assertEqual((status["windows_remaining"],status["latency_p95"],status["delivery_misses"]), (0,20,1))
+
+    def test_layer_policies_and_seeded_invariants(self):
+        good = dict(id=1, time=50, schema_ok=True)
+        self.assertEqual(c.bronze_gate([good,{}], 100, [20]*7), ([good],[{}],["volume","schema_or_freshness"]))
+        rng = random.Random(42)
+        for _ in range(100):
+            keys = [("request", str(i)) for i in range(rng.randint(1,50))]
+            rows = [dict(key=k,node="a") for k in keys]
+            rng.shuffle(rows)
+            self.assertEqual(c.silver_gate(rows,keys,{"a"}),rows)
+            with self.assertRaises(ValueError):
+                c.silver_gate(rows+[rng.choice(rows)],keys,{"a"})
+            self.assertFalse(lib.cast_error_columns({"v":rng.choice([None, "", str(rng.randint(-999,999))])}, ["v"], []))
+        a = dict(group="a",queries=2,errors=2,free_pct=100)
+        b = dict(group="b",queries=1,errors=2,free_pct=0)
+        self.assertEqual(c.gold_gate([a,b],dict(a=2,b=1,c=2)), ([a],[b],["b","c"]))
+
+    def test_stream_drift_forecast_and_inert_action_policy(self):
+        for _ in range(2):
+            c.stream(self.db, "a","cpu","evt",0,30)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM stream").fetchone()[0],1)
+        with self.assertRaises(ValueError):
+            c.stream(self.db,"a","cpu","evt",0,99)
+        rules = list(sh.RULES.values())
+        self.assertFalse(c.drift(rules,reversed(rules)))
+        self.assertEqual(c.drift(rules,[dict(rules[0],enabled=False)]+rules[1:]), ["gateway-offline"])
+        self.assertIsNone(c.forecast([None]*72))
+        free = [84-i for i in range(72)]
+        self.assertGreater(free[-1],10)
+        self.assertLess(c.forecast(free),10)
+        self.assertEqual(c.forecast([20]*72),20)
+        for _ in range(1000):
+            self.assertEqual(c.rehearse("restart-gateway", approved=True, reviewed=True), ["suppressed"])
+        for action, options, expected in [
+                ("credentials", {}, "denied"), ("restart-gateway", {}, "escalate"),
+                ("restart-gateway", dict(reviewed=True), "expired"),
+                ("retry-stage", dict(reviewed=True,approved=True,attempts=3), "escalate"),
+                ("retry-stage", dict(reviewed=True,approved=True), "escalate"),
+                ("retry-stage", dict(reviewed=True,approved=True,verified=True), "simulated-recovery")]:
+            self.assertEqual(c.rehearse(action, stop=False, **options)[-1],expected)
+
+
 if __name__ == "__main__":
     unittest.main()
