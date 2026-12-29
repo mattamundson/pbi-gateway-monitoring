@@ -216,6 +216,8 @@ class Shadow(unittest.TestCase):
             self.assertFalse(lib.cast_error_columns({"v":rng.choice([None, "", str(rng.randint(-999,999))])}, ["v"], []))
         a = dict(group="a",queries=2,errors=2,free_pct=100)
         b = dict(group="b",queries=1,errors=2,free_pct=0)
+        incomplete = dict(a, errors=None)
+        self.assertEqual(c.gold_gate([incomplete], {"a":2}), ([], [incomplete], ["a"]))
         self.assertEqual(c.gold_gate([a,b],dict(a=2,b=1,c=2)), ([a],[b],["b","c"]))
 
     def test_stream_drift_forecast_and_inert_action_policy(self):
@@ -235,6 +237,7 @@ class Shadow(unittest.TestCase):
         for _ in range(1000):
             self.assertEqual(c.rehearse("restart-gateway", approved=True, reviewed=True), ["suppressed"])
         for action, options, expected in [
+                ("restart-gateway", dict(reviewed=True,approved=True,maintenance=True), "suppressed"),
                 ("credentials", {}, "denied"), ("restart-gateway", {}, "escalate"),
                 ("restart-gateway", dict(reviewed=True), "expired"),
                 ("retry-stage", dict(reviewed=True,approved=True,attempts=3), "escalate"),

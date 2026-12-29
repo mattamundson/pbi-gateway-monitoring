@@ -540,7 +540,7 @@ from contextlib import contextmanager
 
 
 @contextmanager
-def pipeline_run(spark, layer, fmt):
+def pipeline_run(spark, layer, fmt, run_id=None):
     """Optional, append-only execution telemetry. Never include exception text."""
     from datetime import datetime, timezone
     import os
@@ -550,7 +550,7 @@ def pipeline_run(spark, layer, fmt):
     if not path:
         yield
         return
-    run_id = str(uuid.uuid4())
+    run_id = run_id or os.environ.get("GATEWAYMON_RUN_ID") or str(uuid.uuid4())
     started = datetime.now(timezone.utc)
 
     def append(status):

@@ -27,9 +27,10 @@ def render(ledger: Path) -> str:
            "> Generated from [roadmap_tasks.json](roadmap_tasks.json). Regenerate with",
            "> `python scripts/render_tasklist.py`. The historical project roadmap is",
            "> not the portfolio graduation gate; see [Engineering review](ENGINEERING-REVIEW.md).", "",
-           "Status: **local-tested** = scoped local evidence, not deployed; **partial** =",
-           "remaining implementation/validation; **live-gated** = separate authorized",
-           "live work; **backlog** = no completion claim.", "",
+           "See [offline acceptance](OFFLINE-ACCEPTANCE.md) and [release gates](../VALIDATED.md).", "",
+           "**local-tested** means scoped offline evidence. **partial** means",
+           "further implementation or validation. **live-gated** requires separate",
+           "environment or human evidence. **backlog** has no implementation claim.", "",
            "| Status | Tasks |", "|---|---:|"]
     for status in sorted(STATUSES):
         out.append(f"| {status} | {sum(t['status'] == status for t in tasks)} |")

@@ -41,7 +41,7 @@ def bronze_gate(rows, now, history):
     good, quarantine = [], []
     for row in rows:
         valid = (bool(row.get("id")) and row.get("schema_ok") is True and
-                 "time" in row and 0 <= now-row["time"] <= 600)
+                 isinstance(row.get("time"), (int,float)) and 0 <= now-row["time"] <= 600)
         (good if valid else quarantine).append(row)
     if quarantine:
         alerts.append("schema_or_freshness")
@@ -63,7 +63,8 @@ def gold_gate(rows, silver_counts):
     for row in rows:
         key = row.get("group")
         ok = (key in silver_counts and counts[key] == 1 and
-              row.get("queries") == silver_counts[key] and
+              isinstance(row.get("queries"), int) and row["queries"] == silver_counts[key] and
+              isinstance(row.get("errors"), int) and isinstance(row.get("free_pct"), (float,int)) and
               0 <= row.get("errors", -1) <= row["queries"] and
               0 <= row.get("free_pct", -1) <= 100)
         (good if ok else quarantine).append(row)

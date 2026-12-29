@@ -13,6 +13,7 @@ and [live tenant findings](../LIVE-TENANT-FINDINGS.md) for distinct evidence.
 | bronze_collector_health | One latest assessment per known host and expected collector | Distinguishes OK, DEGRADED and MISSING; rejects malformed sidecars; clock skew is visible. |
 | bronze_schema_warnings | First observation per schema signature | Header-only observations are recorded, no fabricated data rows. |
 | silver_query_execution | One execution per (RequestId, QueryTrackingId) | QueryStart attribution uses the complete key; missing attribution stays null. |
+| silver_identity_attribution | One execution per request and tracking ID | Prefer direct context, then a unique nearest dataset on the same request within 60 seconds of start. Ties across datasets remain unattributed. |
 | silver_network_correlated | One row per query execution | Match normalized, nonblank hosts. Select the nearest observation within five minutes. Choose one NIC by utilization, then bytes, bandwidth and latency. All metrics come from that NIC. |
 | gold_cluster_load | One row per cluster ID and UTC hour | Use the latest inventory membership and only nodes with observed queries. On tied counts, report the greatest node ID once. |
 | silver_triage | One row per failed execution | Same-host OS event correlation; exact reconciliation; an empty authoritative failure set clears output. |
@@ -27,6 +28,8 @@ The threshold/oracle is explicit in the alert configuration. An explicit Offline
 status or a Live observation older than ten minutes triggers the offline predicate;
 never-live unknown status is not silently classified as healthy or offline.
 Local SQLite checks exercise the predicate, not actual Activator transitions.
+
+See the [offline acceptance guide](OFFLINE-ACCEPTANCE.md) for the shadow ledger, run telemetry, recovery drills and proof boundaries.
 
 ## Reproduce and investigate
 

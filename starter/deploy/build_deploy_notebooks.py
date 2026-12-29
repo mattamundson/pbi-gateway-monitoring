@@ -217,7 +217,7 @@ except Exception as e:  # noqa: BLE001
         md("""## (c) Confirm the join returns rows — KQL
 Open a **KQL Queryset** on the Monitoring KQL database and run, in order:
 1. `starter/kql/PILOT-identity-join-test.kql` Block 1 — recent monitoring rows exist.
-2. Block 2 — paste a `RequestId` from the gateway host; confirm `ExecutingUser` + `ItemName`.
+2. Block 2 — paste a `RequestId` from the gateway host; confirm `HasPrincipal` and `ItemId`.
 3. Block 3 — `getschema` to confirm live column names (report any drift)."""),
         code('''\
 # =============================================================================
@@ -229,8 +229,8 @@ print("  2) starter/kql/01_identity_join.kql           (the join itself)")
 print("  3) starter/kql/04_identity_match_rate.kql     (Block A = match_rate_pct)")
 '''),
         md("""## (d) Measure the match rate — `04_identity_match_rate.kql`
-In the KQL Queryset run **Block A** for the headline `match_rate_pct`, **Block B** for the
-Refresh-vs-DirectQuery split, **Block C** to sample unattributed queries if the rate is low.
+Run the full query together. Read **Block A** for the headline `match_rate_pct`, **Block B** for the
+Refresh-vs-DirectQuery split, **Block C** for aggregated misses if the rate is low.
 Keep `lookback = 15m` + one workspace GUID on a throttled capacity."""),
         md("""## (e) Report back — Track A
 

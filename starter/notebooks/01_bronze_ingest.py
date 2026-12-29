@@ -985,7 +985,7 @@ def ingest_fpm_bridge():
 # GATEWAYMON_AUTORUN=0 to suppress the auto-run when importing this module (tests).
 if __name__ == "__main__" or os.environ.get("GATEWAYMON_AUTORUN", "1") != "0":
     from gateway_bronze_lib import pipeline_run
-    with pipeline_run(spark, "bronze", _TABLE_FORMAT):
+    with pipeline_run(spark, "bronze", _TABLE_FORMAT, _RUN_ID):
         print(
             f"=== 01_bronze_ingest.py starting at {datetime.now(timezone.utc).isoformat()} ==="
         )

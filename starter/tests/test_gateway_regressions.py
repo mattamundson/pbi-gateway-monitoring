@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta
 
 NOTEBOOKS = Path(__file__).resolve().parent.parent / "notebooks"
@@ -243,7 +244,6 @@ class GatewayRegressionTests(unittest.TestCase):
 
     def test_file_checkpoint_limits_collected_history(self):
         from pyspark.sql import DataFrame
-        from unittest.mock import patch
         bronze = load_notebook("01_bronze_ingest.py", "checkpoint")
         schema = "_landing_file_id string, shard int"
         self.write_table("bronze_example", [(str(i), 1) for i in range(32)], schema)
@@ -562,7 +562,6 @@ class GatewayRegressionTests(unittest.TestCase):
 
     def test_empty_collector_payloads_and_null_disk_schema(self):
         import json
-        from unittest.mock import patch
         bronze = load_notebook("01_bronze_ingest.py", "regression_empty_collectors")
         landing = self.root / "landing"
         landing.mkdir()
@@ -649,7 +648,6 @@ class GatewayRegressionTests(unittest.TestCase):
             bronze.collector_health_snapshot(sidecars.withColumn("ErrorCount", F.lit(99)), [], origin, 60)
 
     def test_health_ingest_missing_sidecars_is_not_healthy(self):
-        from unittest.mock import patch
         bronze = load_notebook("01_bronze_ingest.py", "regression_health_ingest")
         landing = self.root / "landing"
         landing.mkdir()

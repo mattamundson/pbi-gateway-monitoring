@@ -14,9 +14,23 @@ let ids =
     | where pairs > 0 and array_length(users)==1 and array_length(items)==1 and array_length(spaces)==1
     | project OperationId, Principal=tostring(users[0]), ItemId=tostring(items[0]), WorkspaceId=tostring(spaces[0])
     | where array_length(workspace_filter)==0 or WorkspaceId in (workspace_filter);
+// Run the full script together. A workspace filter limits matches, not the gateway denominator.
+let observations =
 bronze_query_execution
 | where QueryExecutionEndTimeUTC > ago(lookback)
-| join kind=leftouter ids on $left.RequestId == $right.OperationId
+| join kind=leftouter ids on $left.RequestId == $right.OperationId;
+// A. All gateway records in the interval.
+observations
 | summarize total_gateway_queries=count(), attributed_queries=countif(isnotempty(Principal)),
             distinct_users=dcount(iff(isnotempty(Principal),hash(Principal),long(null))), distinct_datasets=dcount(iff(isnotempty(ItemId),hash(ItemId),long(null)))
-| extend match_rate_pct=iff(total_gateway_queries==0, real(null), round(100.0*attributed_queries/total_gateway_queries,1))
+| extend match_rate_pct=iff(total_gateway_queries==0, real(null), round(100.0*attributed_queries/total_gateway_queries,1));
+// B. Same denominator split by workload.
+observations
+| summarize total_gateway_queries=count(), attributed_queries=countif(isnotempty(Principal)),
+            distinct_users=dcount(iff(isnotempty(Principal),hash(Principal),long(null))), distinct_datasets=dcount(iff(isnotempty(ItemId),hash(ItemId),long(null))) by QueryType
+| extend match_rate_pct=iff(total_gateway_queries==0, real(null), round(100.0*attributed_queries/total_gateway_queries,1));
+// C. Missing matches by five-minute bucket. Keep row identifiers private.
+observations
+| where isempty(Principal)
+| summarize misses=count() by QueryType, bin(QueryExecutionEndTimeUTC,5m)
+| order by misses desc
