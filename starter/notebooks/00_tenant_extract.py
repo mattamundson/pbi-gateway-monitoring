@@ -164,7 +164,7 @@ def extract_scanner(token: str, modified_since: dt.datetime | None = None) -> li
             raise RuntimeError(f"Workspace scan {scan_id} timed out; snapshot not published")
         result = _get(f"{PBI_ADMIN}/workspaces/scanResult/{scan_id}", token)
         returned = {w["id"] for w in result["workspaces"]}
-        if returned != set(batch):
+        if returned != set(batch) or len(result["workspaces"]) != len(batch):
             raise RuntimeError(f"Workspace scan {scan_id} did not return the requested workspace set")
         results.append(result)
     return results
@@ -173,13 +173,32 @@ def extract_scanner(token: str, modified_since: dt.datetime | None = None) -> li
 # -----------------------------------------------------------------------------
 # Activity Events  (usage / adoption)
 # -----------------------------------------------------------------------------
+def _lookback_days(value) -> int:
+    if isinstance(value, str) and value.strip().isdecimal():
+        value = int(value)
+    if type(value) is not int or value < 0:
+        raise ValueError("activityLookbackDays must be a nonnegative integer")
+    return value
+
+
 def extract_activity_events(token: str, since_days: int = 7) -> list[dict]:
     """Iterate each UTC day in [now-since_days, now]; follow continuationToken.
     Constraint: startDateTime/endDateTime must be within the SAME UTC day."""
+    since_days = _lookback_days(since_days)
     if MOCK:
         return _mock_activity_events()
 
-    events: list[dict] = []
+    events = {}
+
+    def add_page(response):
+        for event in response["activityEventEntities"]:
+            key = event.get("Id")
+            if not isinstance(key, str) or not key.strip():
+                raise RuntimeError("Missing activity ID, snapshot not published")
+            if key in events and events[key] != event:
+                raise RuntimeError("Conflicting activity ID, snapshot not published")
+            events[key] = event
+
     today = dt.datetime.utcnow().date()
     for d in range(since_days, -1, -1):
         day = today - dt.timedelta(days=d)
@@ -187,7 +206,7 @@ def extract_activity_events(token: str, since_days: int = 7) -> list[dict]:
         end = f"'{day}T23:59:59.999Z'"
         url = f"{PBI_ADMIN}/activityevents"
         resp = _get(url, token, params={"startDateTime": start, "endDateTime": end})
-        events.extend(resp["activityEventEntities"])
+        add_page(resp)
         seen_tokens = set()
         while resp.get("continuationToken") and not resp.get("lastResultSet", False):
             continuation = resp["continuationToken"]
@@ -195,10 +214,10 @@ def extract_activity_events(token: str, since_days: int = 7) -> list[dict]:
                 raise RuntimeError("Activity Events repeated its continuation token")
             seen_tokens.add(continuation)
             resp = _get(url, token, params={"continuationToken": continuation})
-            events.extend(resp["activityEventEntities"])
+            add_page(resp)
         if resp.get("lastResultSet") is False:
             raise RuntimeError("Activity Events ended before the last result set")
-    return events
+    return list(events.values())
 
 
 # -----------------------------------------------------------------------------
@@ -316,6 +335,10 @@ def _mock_refreshables() -> list[dict]:
 # -----------------------------------------------------------------------------
 def run(config: dict | None = None) -> dict:
     config = config or {}
+    feats = config.get("features") or {}
+    if feats.get("collectActivityEvents", True):
+        tenant = config.get("tenantExtract") or {}
+        lookback = _lookback_days(tenant.get("activityLookbackDays", config.get("activityLookbackDays", 7)))
     counts: dict[str, int] = {}
     if MOCK:
         token = "MOCK_TOKEN"
@@ -324,14 +347,13 @@ def run(config: dict | None = None) -> dict:
             raise RuntimeError("requests not available and not in MOCK mode")
         token = acquire_token(config["tenantId"], config["applicationId"], config["clientSecret"])
 
-    feats = (config.get("features") or {})
     # Inventory (Scanner) — default on unless explicitly disabled
     if feats.get("collectInventory", True):
         scan = extract_scanner(token)
         counts["bronze_scanner_result"] = _write_bronze_json(scan, "bronze_scanner_result")
     # Activity events
     if feats.get("collectActivityEvents", True):
-        acts = extract_activity_events(token, since_days=int(config.get("activityLookbackDays", 7)))
+        acts = extract_activity_events(token, since_days=lookback)
         counts["bronze_activity_events"] = _write_bronze_json(acts, "bronze_activity_events")
     # Refreshables
     if feats.get("collectRefreshables", True):

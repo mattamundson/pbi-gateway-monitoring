@@ -62,6 +62,16 @@ def transform_inventory(scan_results: list[dict]) -> list[dict]:
     return rows
 
 
+def _utc_seconds(value: str | None) -> str | None:
+    """Keep the existing UTC second-precision contract. Missing times stay null."""
+    if not value or not value.strip():
+        return None
+    parsed = dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+
 def transform_activities(events: list[dict]) -> list[dict]:
     rows: list[dict] = []
     for e in events:
@@ -71,7 +81,7 @@ def transform_activities(events: list[dict]) -> list[dict]:
             "Operation": e.get("Operation"),
             "WorkspaceId": e.get("WorkspaceId"),
             "CapacityId": e.get("CapacityId"),
-            "ActivityDate": (e.get("CreationTime") or "")[:19],
+            "ActivityDate": _utc_seconds(e.get("CreationTime")),
         })
     return rows
 
@@ -88,20 +98,22 @@ def transform_refreshables(refs: list[dict]) -> list[dict]:
             "CapacityId": (r.get("capacity") or {}).get("id"),
             "Status": last.get("status", "Unknown"),
             "duration_seconds": dur,
-            "RefreshDate": (last.get("startTime") or "")[:19],
+            "RefreshDate": _utc_seconds(last.get("startTime")),
         })
     return rows
 
 
-def _duration_seconds(start: str | None, end: str | None) -> float:
+def _duration_seconds(start: str | None, end: str | None) -> float | None:
+    """Unknown and inverted intervals must not depress average refresh times."""
     if not start or not end:
-        return 0.0
+        return None
     try:
         s = dt.datetime.fromisoformat(start.replace("Z", "+00:00"))
         e = dt.datetime.fromisoformat(end.replace("Z", "+00:00"))
-        return max(0.0, (e - s).total_seconds())
-    except Exception:  # noqa: BLE001
-        return 0.0
+        duration = (e - s).total_seconds()
+    except (ValueError, TypeError):
+        return None
+    return duration if duration >= 0 else None
 
 
 # ---------------------------------------------------------------------------

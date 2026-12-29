@@ -121,7 +121,17 @@ def bridge_capacity_metrics_xmla(dataset_id: str, token: str, group_id: str = ""
                                     "Content-Type": "application/json"},
                       json=body, timeout=120)
     r.raise_for_status()
-    raw_rows = r.json()["results"][0]["tables"][0].get("rows", [])
+    # executeQueries can report an error beside partial data on HTTP 200.
+    # Only an explicit empty row array may clear a prior snapshot.
+    payload = r.json()
+    for key in ("results", "tables"):
+        values = payload.get(key) if isinstance(payload, dict) else None
+        if not isinstance(values, list) or len(values) != 1 or payload.get("error") is not None:
+            raise ValueError(f"Invalid or partial capacity {key} response")
+        payload = values[0]
+    raw_rows = payload.get("rows") if isinstance(payload, dict) else None
+    if not isinstance(raw_rows, list) or payload.get("error") is not None:
+        raise ValueError("Missing or incomplete capacity rows")
 
     # executeQueries returns keys like "Capacities[Capacity Id]" / "[CU_s]".
     # Normalize to the gold_capacities schema. Map by trailing name, tolerant of
@@ -135,6 +145,8 @@ def bridge_capacity_metrics_xmla(dataset_id: str, token: str, group_id: str = ""
 
     out: list[dict] = []
     for row in raw_rows:
+        if not isinstance(row, dict):
+            raise ValueError("Invalid capacity row")
         out.append({
             "CapacityId": pick(row, "capacity id", "capacityid", "capacity_id"),
             "CapacityName": pick(row, "capacity name", "capacityname"),
@@ -143,6 +155,9 @@ def bridge_capacity_metrics_xmla(dataset_id: str, token: str, group_id: str = ""
             "cu_seconds": pick(row, "cu_s", "cu (s)", "cu seconds", "cu_seconds"),
             "_partition_date": pick(row, "date"),
         })
+        if any(out[-1][key] is None or not str(out[-1][key]).strip()
+               for key in ("CapacityId", "_partition_date", "cu_seconds")):
+            raise ValueError("Missing capacity ID, date or CU seconds")
     print(f"[capacity_metrics_xmla] executeQueries returned {len(out)} rows")
     return out
 

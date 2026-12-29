@@ -16,6 +16,58 @@ class TenantApiContracts(unittest.TestCase):
     def setUp(self):
         self.m = load()
 
+    def test_bad_lookback_precedes_all_writes(self):
+        m = self.m
+        m.MOCK = True
+        with patch.object(m, "_write_bronze_json") as write:
+            for value in (-1, "-1", False, 0.5):
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    m.run({"activityLookbackDays":value})
+            write.assert_not_called()
+
+    def test_nested_lookback_and_disabled_feeds(self):
+        m = self.m
+        m.MOCK = True
+        cfg = {"features":{"collectInventory":False, "collectRefreshables":False},
+               "tenantExtract":{"activityLookbackDays":0}}
+        with patch.object(m, "extract_activity_events") as read, patch.object(m, "_write_bronze_json"):
+            m.run(cfg)
+            read.assert_called_once_with("MOCK_TOKEN", since_days=0)
+
+    def test_activity_pagination_reconciles_identity(self):
+        m = self.m
+        a = {"Id":"a", "Operation":"view"}
+        for second in [a, {"Id":"a", "Operation":"edit"}, {}]:
+            pages = [{"activityEventEntities":[a], "continuationToken":"page2"},
+                     {"activityEventEntities":[second], "lastResultSet":True}]
+            with self.subTest(second=second), patch.object(m, "_get", side_effect=pages):
+                if second == a:
+                    self.assertEqual(m.extract_activity_events("synthetic", 0), [a])
+                else:
+                    with self.assertRaises(RuntimeError):
+                        m.extract_activity_events("synthetic", 0)
+
+    def test_duplicate_workspace_snapshot_rejected(self):
+        m = self.m
+        responses = [[{"id":"w"}], {"status":"Succeeded"}, {"workspaces":[{"id":"w"}, {"id":"w"}]}]
+        with patch.object(m, "_get", side_effect=responses), patch.object(m, "_post", return_value={"id":"scan"}):
+            with self.assertRaises(RuntimeError):
+                m.extract_scanner("synthetic")
+
+    def test_optional_dates_and_timezone_offsets(self):
+        spec = importlib.util.spec_from_file_location("tenant_gold", Path(__file__).resolve().parents[1] / "notebooks/01a_tenant_silver_gold.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        events = [{}, {"CreationTime":"2026-07-01T23:30:00-05:00"}]
+        self.assertEqual([r["ActivityDate"] for r in module.transform_activities(events)], [None, "2026-07-02T04:30:00"])
+        self.assertIsNone(module.transform_refreshables([{}])[0]["RefreshDate"])
+        self.assertIsNone(module.transform_refreshables([{}])[0]["duration_seconds"])
+        start = "2026-07-01T00:00:00Z"
+        self.assertEqual(module._duration_seconds(start, start), 0.0)
+        self.assertIsNone(module._duration_seconds(start, "2026-06-30T23:59:59Z"))
+        with self.assertRaises(ValueError):
+            module.transform_activities([{"CreationTime":"bad timestamp"}])
+
     def test_full_snapshot_includes_unchanged_workspaces(self):
         m = self.m
         def get(url, token, params=None):

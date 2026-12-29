@@ -85,6 +85,12 @@ class TenantDeltaChain(unittest.TestCase):
                 row = spark.table("gold_inventory").where("ItemId = 'rp-1'").collect()[0]
                 self.assertEqual((row.ItemName, row.WorkspaceId, row.CapacityId),
                                  ("Exec Dashboard", "ws-001", "cap-eastus"))
+                spark.conf.set("spark.sql.ansi.enabled", "true")
+                transforms._write_gold(transforms.transform_activities([
+                    {"Id":"missing"}, {"Id":"offset", "CreationTime":"2026-07-01T23:30:00-05:00"}
+                ]), "gold_activities")
+                dates = spark.sql("SELECT ActivityId, CAST(ActivityDate AS STRING) FROM gold_activities")
+                self.assertEqual(dict(dates.collect()), {"missing":None, "offset":"2026-07-02 04:30:00"})
                 # An authoritative empty extraction replaces its previous snapshot;
                 # a stale nonempty Delta table is not a correct empty result.
                 extract._write_bronze_json([], "bronze_activity_events")
