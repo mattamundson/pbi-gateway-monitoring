@@ -69,3 +69,8 @@ starter/output/
 **/watermark_event_log.json
 **/event_log.lock
 collector-pester.xml
+
+starter/tests/KqlCheck/bin/
+starter/tests/KqlCheck/obj/
+**/upload-state.json
+**/gateway-ops.sqlite*

@@ -497,3 +497,41 @@ def gold_mashup_health(df, runaway_working_set_mb=6000.0):
         )
     )
     return agg
+
+
+# Authoritative JSON handoff contract. Exported to schemas/bronze_contract.json.
+ENVELOPES = {
+    "gateway_logs": ["SourceFileName", "LogType", "GatewayHostName", "RawCsvContent"],
+    "network_metrics": ["GatewayHostName", "NicMetrics"],
+    "event_log": ["GatewayHostName", "Events"],
+    "disk_spool": ["GatewayHostName", "DiskInfo"],
+    "gateway_inventory": ["Inventory"],
+    "refresh_history": ["RefreshRecords"],
+    "MashupProcesses": ["HostName", "ProcessId"],
+    "collector_health": ["CollectorName", "GatewayHostName", "Status"],
+}
+REQUIRED_HEADERS = {
+    "QueryExecution": ["RequestId", "QueryTrackingId", "QueryExecutionEndTimeUTC"],
+    "QueryStart": ["RequestId", "QueryTrackingId", "QueryStartTimeUTC"],
+    "SystemCounter": ["GatewayObjectId", "CounterTimeUTC"],
+    "QueryAggregation": [],  # Preserved for audit, no aggregate table yet.
+}
+
+
+def validate_envelope(kind, row):
+    if kind not in ENVELOPES or not isinstance(row, dict):
+        raise ValueError("unknown envelope")
+    for field in ["CollectedAtUtc", *ENVELOPES[kind]]:
+        if field not in row or (field != "DiskInfo" and row[field] in (None, "")):
+            raise ValueError(f"missing {kind}.{field}")
+    for field in ("NicMetrics", "Events", "RefreshRecords"):
+        if field in ENVELOPES[kind] and not isinstance(row[field], list):
+            raise ValueError(f"expected array {field}")
+    if kind == "gateway_logs":
+        report = row["LogType"]
+        if report not in REQUIRED_HEADERS or not isinstance(row["RawCsvContent"], str):
+            raise ValueError("unsupported gateway report")
+        reader = csv.reader(io.StringIO(row["RawCsvContent"].lstrip("\ufeff")), strict=True)
+        header = [c.strip() for c in next(reader, [])]
+        if not header or len(set(header)) != len(header) or set(REQUIRED_HEADERS[report]) - set(header):
+            raise ValueError(f"invalid {report} header")

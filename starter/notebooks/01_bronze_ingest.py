@@ -104,7 +104,7 @@ from pyspark.sql.types import (
     ArrayType,
 )
 from delta.tables import DeltaTable
-from gateway_bronze_lib import read_table_strict, parse_envelope_csv, _cast_value, type_mashup_processes
+from gateway_bronze_lib import validate_envelope, read_table_strict, parse_envelope_csv, _cast_value, type_mashup_processes
 import json
 import csv
 import io
@@ -355,11 +355,10 @@ def ingest_gateway_logs():
 
     checked_headers = set()
     for row in rows:
-        raw_csv = row["RawCsvContent"]
-        log_type = row["LogType"]
-        source_file = row["SourceFileName"]
-        host = row["GatewayHostName"]
-        collected = row["CollectedAtUtc"]
+        envelope = row.asDict()
+        raw_csv = envelope.get("RawCsvContent")
+        log_type = envelope.get("LogType")
+
 
         contracts = {"QueryExecution": QUERY_EXECUTION_KNOWN_COLS, "QueryStart": QUERY_START_KNOWN_COLS,
                      "SystemCounter": SYSTEM_COUNTER_KNOWN_COLS}
@@ -370,6 +369,11 @@ def ingest_gateway_logs():
                 normalized = {contract[c][0] if c in contract else c: None for c in header}
                 _emit_schema_warnings([normalized], contract, log_type)
                 checked_headers.add((log_type, header))
+
+        validate_envelope("gateway_logs", envelope)
+        source_file = row["SourceFileName"]
+        host = row["GatewayHostName"]
+        collected = row["CollectedAtUtc"]
 
         if log_type == "QueryExecution":
             parsed = parse_envelope_csv(

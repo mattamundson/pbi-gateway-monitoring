@@ -413,6 +413,10 @@ class GatewayRegressionTests(unittest.TestCase):
         self.assertEqual((rows[0]._gateway_host, rows[0].QueryExecutionDuration, rows[0].Success), ("host-a",10,True))
         self.assertIsNone(rows[0].ErrorMessage)
         self.assertEqual(rows[0]._cast_errors, [])
+        payload["RawCsvContent"] = payload["RawCsvContent"].replace("RequestId", "RequestTypo")
+        (landing / "gateway_logs_typo.json").write_text(json.dumps([payload]))
+        with self.assertRaisesRegex(ValueError, "header"):
+            bronze.ingest_gateway_logs()
 
     def test_gateway_health_uses_latest_eligible_spool_observation(self):
         gold = load_notebook("03_gold_aggregate.py", "regression_spool_asof")

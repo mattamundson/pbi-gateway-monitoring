@@ -34,6 +34,8 @@ jobs:
         with:
           python-version: '3.12'
 
+      - run: python -S starter/tests/test_operations.py
+
       - name: Verify repository roadmap and generator (no private ledger)
         run: |
           python scripts/render_tasklist.py --check
@@ -95,6 +97,16 @@ jobs:
       # thresholds and rule count.
       - name: Check activator-rules.md is in sync with its source JSON (T4)
         run: python starter/alerting/generate_rules_md.py --check
+
+  kql:
+    name: KQL syntax and column contracts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - run: dotnet run --project starter/tests/KqlCheck
 
   tier2-spark:
     name: Tier 2 medallion (PySpark + JDK 17)
