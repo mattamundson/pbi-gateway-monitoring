@@ -56,13 +56,15 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'CollectorHealth.ps1')
+$gatewayHostName = Get-CollectorHostName
 
 if (-not (Test-Path $OutputPath)) { New-Item -ItemType Directory -Path $OutputPath | Out-Null }
 
 $collectedAtUtc = (Get-Date).ToUniversalTime()
 $result = @{
     CollectedAtUtc   = $collectedAtUtc.ToString("o")
-    GatewayHostName  = $env:COMPUTERNAME
+    GatewayHostName  = $gatewayHostName
     NicMetrics       = @()
     LatencyProbe     = $null
     CollectionErrors = @()
@@ -169,14 +171,26 @@ try {
     # NOTE: under `Set-StrictMode -Version Latest` (set above), accessing a
     # property that doesn't exist THROWS instead of returning $null, so we must
     # probe for the property via PSObject.Properties rather than `$ping.X`.
+    $failedPings = 0
     $latencies = foreach ($ping in $pings) {
+        # PS7 returns a status object for some unsuccessful replies. A timeout
+        # with zero latency is not a successful, instantaneous measurement.
+        $status = $ping.PSObject.Properties['Status']
+        $code = $ping.PSObject.Properties['StatusCode']
+        if (($status -and [string]$status.Value -notin @('Success','0')) -or
+            ($code -and $code.Value -ne 0)) {
+            $failedPings++
+            continue
+        }
         $rt = $ping.PSObject.Properties['ResponseTime']
         $lat = $ping.PSObject.Properties['Latency']
         if ($rt -and $null -ne $rt.Value) { $rt.Value }
         elseif ($lat -and $null -ne $lat.Value) { $lat.Value }
-        else { $null }
+        else { $failedPings++ }
     }
-    $latencies = $latencies | Where-Object { $null -ne $_ }
+    $latencies = @($latencies | Where-Object { $null -ne $_ })
+    if ($latencies.Count -eq 0) { throw 'No successful latency samples.' }
+    if ($failedPings) { $result.CollectionErrors += "Latency probe failed for $failedPings sample(s)." }
 
     $result.LatencyProbe = @{
         TargetHost    = $LatencyProbeTarget
@@ -205,7 +219,6 @@ $timestamp = $collectedAtUtc.ToString("yyyyMMdd_HHmmss")
 $outputFile = "$OutputPath\network_metrics_$timestamp.json"
 
 $result | ConvertTo-Json -Depth 5 | Out-File $outputFile -Encoding UTF8
-. (Join-Path $PSScriptRoot 'CollectorHealth.ps1')
 Write-CollectorHealth -CollectorName 'Collect-NetworkMetrics' -OutputPath $OutputPath `
     -CollectionErrors $result.CollectionErrors -CollectedAtUtc $collectedAtUtc `
     -RecordCount $result.NicMetrics.Count

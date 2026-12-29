@@ -220,4 +220,4 @@ Write-CollectorHealth -AllowEmpty -CollectorName 'Collect-RefreshHistory' -Outpu
 Write-Output "Collect-RefreshHistory: $($refreshRecords.Count) refresh records, $($collectionErrors.Count) errors. Output: $outputFile"
 
 # Clean up the session
-try { Disconnect-PowerBIServiceAccount -ErrorAction SilentlyContinue } catch {}
+try { Disconnect-PowerBIServiceAccount -ErrorAction Stop } catch { Write-Warning 'Service disconnect failed. Close this session before retrying.' }

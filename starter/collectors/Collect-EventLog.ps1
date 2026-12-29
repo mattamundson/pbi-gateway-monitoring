@@ -66,17 +66,13 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
-
-$gatewayHostName = $env:COMPUTERNAME
-if ([string]::IsNullOrWhiteSpace($gatewayHostName)) {
-    $gatewayHostName = [Environment]::MachineName
-}
-
+. (Join-Path $PSScriptRoot 'CollectorHealth.ps1')
+$gatewayHostName = Get-CollectorHostName
+$OutputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
 if (-not (Test-Path $OutputPath)) { New-Item -ItemType Directory -Path $OutputPath | Out-Null }
 $watermarkPath = Join-Path $OutputPath 'watermark_event_log.json'
 $journalPath = Join-Path $OutputPath 'pending_event_log.json'
 $collectedAtUtc = (Get-Date).ToUniversalTime()
-. (Join-Path $PSScriptRoot 'CollectorHealth.ps1')
 
 function Convert-EventCheckpointUtc($Value) {
     if ($Value -is [datetime]) { return $Value.ToUniversalTime() }
@@ -109,9 +105,13 @@ function Assert-EventCheckpoint($State) {
     $first = Convert-EventCheckpointUtc $State.FirstEligibleUtc
     $last = Convert-EventCheckpointUtc $State.LastProcessedUtc
     if ($first -gt $last -or $last -gt $collectedAtUtc) { throw 'Invalid or future-dated event checkpoint.' }
-    if ($null -eq $State.CompletedEvents) { throw 'Event checkpoint is missing its completed-record roster.' }
+    if ($State.CompletedEvents -isnot [array]) { throw 'Event checkpoint is missing its completed-record roster.' }
+    $keys = @{}
     foreach ($entry in $State.CompletedEvents) {
-        if ($entry.EventKey -notmatch '^[0-9A-Fa-f]{64}$') { throw 'Invalid event identity in checkpoint.' }
+        if ($entry.EventKey -notmatch '^[0-9A-Fa-f]{64}$' -or $keys.ContainsKey($entry.EventKey)) {
+            throw 'Invalid or duplicate event identity in checkpoint.'
+        }
+        $keys[$entry.EventKey] = $true
         $time = Convert-EventCheckpointUtc $entry.TimeCreated
         if ($time -lt $first -or $time -gt $last) { throw 'Invalid event time in checkpoint.' }
     }
@@ -123,6 +123,7 @@ function Complete-EventPublication($Pending) {
     }
     $nextState = $Pending.CheckpointJson | ConvertFrom-Json
     Assert-EventCheckpoint $nextState
+    $currentState = $null
     if (Test-Path -LiteralPath $watermarkPath) {
         $currentJson = [IO.File]::ReadAllText($watermarkPath)
         $currentState = $currentJson | ConvertFrom-Json
@@ -134,10 +135,41 @@ function Complete-EventPublication($Pending) {
         }
     }
     $payload = $Pending.PayloadJson | ConvertFrom-Json
-    if ($payload.GatewayHostName -ne $gatewayHostName -or
+    if ($payload.Events -isnot [array] -or $payload.CollectionErrors -isnot [array] -or
+        $payload.GatewayHostName -ne $gatewayHostName -or
         $payload.EventCount -ne @($payload.Events).Count -or @($payload.CollectionErrors).Count -ne 0 -or
         (Convert-EventCheckpointUtc $payload.CollectedAtUtc) -ne (Convert-EventCheckpointUtc $nextState.LastProcessedUtc)) {
         throw 'Invalid pending event publication payload.'
+    }
+    # Before publishing or advancing, require every in-window identity from
+    # the previous checkpoint and this payload to survive the next overlap.
+    $end = Convert-EventCheckpointUtc $nextState.LastProcessedUtc
+    $floor = $end.AddMinutes(-$OverlapMinutes)
+    $first = Convert-EventCheckpointUtc $nextState.FirstEligibleUtc
+    $roster = @{}
+    foreach ($entry in $nextState.CompletedEvents) {
+        $roster[$entry.EventKey] = Convert-EventCheckpointUtc $entry.TimeCreated
+    }
+    if ($currentState -and $currentState.PSObject.Properties['CheckpointVersion']) {
+        if ((Convert-EventCheckpointUtc $currentState.FirstEligibleUtc) -ne $first) {
+            throw 'Pending event checkpoint changes the initial eligibility floor.'
+        }
+        foreach ($entry in $currentState.CompletedEvents) {
+            $time = Convert-EventCheckpointUtc $entry.TimeCreated
+            if ($time -ge $floor -and $roster[$entry.EventKey] -ne $time) {
+                throw 'Pending checkpoint lost a previously completed event identity.'
+            }
+        }
+    }
+    $published = @{}
+    foreach ($record in $payload.Events) {
+        $time = Convert-EventCheckpointUtc $record.TimeCreated
+        if ($record.GatewayHostName -ne $gatewayHostName -or $time -lt $first -or $time -gt $end -or
+            $record.EventKey -notmatch '^[0-9A-Fa-f]{64}$' -or $published.ContainsKey($record.EventKey) -or
+            ($time -ge $floor -and $roster[$record.EventKey] -ne $time)) {
+            throw 'Invalid pending event identity or inconsistent checkpoint.'
+        }
+        $published[$record.EventKey] = $true
     }
     $destination = Join-Path $OutputPath $Pending.FileName
     if (Test-Path -LiteralPath $destination) {
@@ -149,7 +181,7 @@ function Complete-EventPublication($Pending) {
     # durable journal retries the identical path and bytes (Bronze file ID).
     Write-AtomicEventText $watermarkPath $Pending.CheckpointJson
     Remove-Item -LiteralPath $journalPath
-    return $payload.EventCount
+    return $payload
 }
 
 function Convert-GatewayEvent($EventRecord, [string]$Channel, [string]$Source) {
@@ -177,8 +209,10 @@ try {
     $lock = [IO.File]::Open((Join-Path $OutputPath 'event_log.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
     if (Test-Path -LiteralPath $journalPath) {
         $pending = Get-Content -LiteralPath $journalPath -Raw | ConvertFrom-Json
-        $count = Complete-EventPublication $pending
-        Write-CollectorHealth -AllowEmpty -CollectorName 'Collect-EventLog' -OutputPath $OutputPath -RecordCount $count
+        $recovered = Complete-EventPublication $pending
+        $count = $recovered.EventCount
+        Write-CollectorHealth -AllowEmpty -CollectorName 'Collect-EventLog' -OutputPath $OutputPath -RecordCount $count `
+            -CollectedAtUtc (Convert-EventCheckpointUtc $recovered.CollectedAtUtc)
         Write-Output "Collect-EventLog: recovered $count event(s) from pending publication."
         return
     }

@@ -65,6 +65,8 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'CollectorHealth.ps1')
+$gatewayHostName = Get-CollectorHostName
 
 if (-not (Test-Path $OutputPath)) { New-Item -ItemType Directory -Path $OutputPath | Out-Null }
 
@@ -341,7 +343,7 @@ $datasourcePayload = $null
 if ($CheckDatasourceStatus) { $datasourcePayload = @($datasourceRecords) }
 $output = @{
     CollectedAtUtc         = $collectedAtUtc.ToString("o")
-    GatewayHostName        = $env:COMPUTERNAME
+    GatewayHostName        = $gatewayHostName
     ClusterCount           = ($inventoryRecords | Select-Object -ExpandProperty GatewayClusterId -Unique | Measure-Object).Count
     NodeCount              = $(if ($inventoryComplete) { $inventoryRecords.Count } else { $null })
     InventoryComplete      = $inventoryComplete
@@ -357,7 +359,6 @@ $timestamp = $collectedAtUtc.ToString("yyyyMMdd_HHmmss")
 $outputFile = "$OutputPath\gateway_inventory_$timestamp.json"
 
 $output | ConvertTo-Json -Depth 10 | Out-File $outputFile -Encoding UTF8
-. (Join-Path $PSScriptRoot 'CollectorHealth.ps1')
 Write-CollectorHealth -CollectorName 'Get-GatewayInventory' -OutputPath $OutputPath `
     -CollectionErrors $collectionErrors -CollectedAtUtc $collectedAtUtc `
     -RecordCount $inventoryRecords.Count `
@@ -366,4 +367,4 @@ Write-CollectorHealth -CollectorName 'Get-GatewayInventory' -OutputPath $OutputP
 Write-Output "Get-GatewayInventory: $($inventoryRecords.Count) nodes, $($datasourceRecords.Count) datasources. Output: $outputFile"
 
 # Disconnect to clean up session
-try { Disconnect-DataGatewayServiceAccount -ErrorAction SilentlyContinue } catch {}
+try { Disconnect-DataGatewayServiceAccount -ErrorAction Stop } catch { Write-Warning 'Service disconnect failed. Close this session before retrying.' }

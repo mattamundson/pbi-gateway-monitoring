@@ -128,3 +128,24 @@ Describe 'Expiry normalization' {
         ConvertTo-GatewayExpiryUtc 'invalid date' | Should -BeNullOrEmpty
     }
 }
+
+Describe 'Pinned collector command compatibility' {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot '../../collectors/CollectorModuleVersions.ps1')
+        function Get-OfflineSample {
+            [CmdletBinding()]
+            param(
+                [Parameter(ParameterSetName='ByName')][Alias('Name')][string]$TargetName,
+                [Parameter(ParameterSetName='ById')][string]$Id,
+                [int]$Count
+            )
+            throw 'Command metadata checks must never invoke the command.'
+        }
+    }
+    It 'accepts aliases in one parameter set without invoking a command' {
+        { Assert-CollectorCommand -Name Get-OfflineSample -Parameters Name,Count } | Should -Not -Throw
+    }
+    It 'rejects parameter names that exist only in incompatible sets' {
+        { Assert-CollectorCommand -Name Get-OfflineSample -Parameters Name,Id } | Should -Throw '*parameter set*'
+    }
+}

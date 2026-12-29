@@ -94,6 +94,8 @@ Describe 'Collect-EventLog' {
                 $first.Result.EventCount | Should -Be 1
                 $first.Result.Events[0].GatewayHostName | Should -Be $hostName
                 (Get-Watermark -OutputDir $first.OutputDir).GatewayHostName | Should -Be $hostName
+                $health = Get-ChildItem -LiteralPath $first.OutputDir -Filter 'collector_health_*.json'
+                (Get-Content -LiteralPath $health.FullName -Raw | ConvertFrom-Json).GatewayHostName | Should -Be $hostName
                 $env:COMPUTERNAME = $hostName
                 & $script:Collector -OutputPath $first.OutputDir -WarningAction SilentlyContinue | Out-Null
                 $files = Get-ChildItem -LiteralPath $first.OutputDir -Filter 'event_log_*.json'
@@ -150,7 +152,6 @@ Describe 'Collect-EventLog' {
             $wmPath = Join-Path $run.OutputDir 'watermark_event_log.json'
             if (Test-Path $wmPath) {
                 $wm = Get-Content $wmPath -Raw | ConvertFrom-Json
-                $expectedUnadvanced = (Get-Date).ToUniversalTime().AddMinutes(-5)
                 # The watermark must still point at (collection time - lookback),
                 # i.e. it was never moved forward past the failed window.
                 ([datetime]$wm.LastProcessedUtc) | Should -BeLessThan ((Get-Date).ToUniversalTime().AddMinutes(-4)) -Because `
@@ -221,6 +222,37 @@ Describe 'Collect-EventLog' {
             Mock Get-WinEvent { @() }
             { & $script:Collector -OutputPath $out } | Should -Throw '*legacy*'
             @(Get-ChildItem $out -Filter 'event_log_*.json').Count | Should -Be 0
+        }
+
+        It 'uses the PowerShell working directory for relative output including health' {
+            Mock Get-WinEvent { @() }
+            Push-Location $script:OutRoot
+            try {
+                $dir = [guid]::NewGuid().ToString('N')
+                & $script:Collector -OutputPath $dir | Out-Null
+                @(Get-ChildItem -LiteralPath $dir -Filter 'collector_health_*.json').Count | Should -Be 1
+                (Get-Watermark -OutputDir $dir).CheckpointVersion | Should -Be 2
+            } finally { Pop-Location }
+        }
+
+        It 'refuses to commit when a pending payload loses an in-window identity' {
+            Mock Get-WinEvent -ParameterFilter { $FilterHashtable.LogName -eq 'Application' } { New-FakeEvent }
+            Mock Get-WinEvent -ParameterFilter { $FilterHashtable.LogName -eq 'System' } { @() }
+            $run = Invoke-Collector
+            $out = $run.OutputDir
+            $wm = Join-Path $out 'watermark_event_log.json'
+            $next = Get-Watermark -OutputDir $out
+            $next.CompletedEvents.Count | Should -Be 1
+            $next.CompletedEvents = @()
+            $payload = Get-Content -LiteralPath (Get-ChildItem $out -Filter 'event_log_*.json').FullName -Raw
+            Remove-Item -LiteralPath $wm
+            $pending = Join-Path $out 'pending_event_log.json'
+            @{FileName='event_log_bad.json'; PayloadJson=$payload; CheckpointJson=($next | ConvertTo-Json -Depth 8)} |
+                ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $pending
+            { & $script:Collector -OutputPath $out } | Should -Throw '*identity*'
+            Test-Path $pending | Should -BeTrue
+            Test-Path $wm | Should -BeFalse
+            Test-Path (Join-Path $out 'event_log_bad.json') | Should -BeFalse
         }
 
         It 'rejects a stale publication journal instead of rolling a newer checkpoint backward' {

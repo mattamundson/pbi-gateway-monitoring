@@ -19,8 +19,7 @@
 #     https://github.com/RuiRomano/pbigtwmonitor
 #
 # [Unverified] - This script has NOT been tested on a live gateway host.
-#                Requires Phase 5 pilot to validate file paths, authentication,
-#                and OneLake upload behavior.
+#                Requires a gateway pilot to validate source and staging paths.
 #
 # Known issues to resolve in Phase 5:
 #   - Get-DataGatewayInfo returns 401 with service principals in some tenants.
@@ -42,17 +41,23 @@ param(
     [Parameter(Mandatory = $false)]
     [string]$LogRootPath = "",
 
-    # If set, uploads to OneLake staging path; otherwise writes local JSON
+    # Local staging directory. This script does not upload files.
     [Parameter(Mandatory = $false)]
     [string]$OutputPath = "$PSScriptRoot\..\output",
 
-    # Key Vault secret name for SP client secret
+    # Retained for compatibility with older scheduled tasks.
     [Parameter(Mandatory = $false)]
     [string]$KeyVaultSecretName = "gateway-monitor-sp-secret"
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'CollectorHealth.ps1')
+$gatewayHostName = Get-CollectorHostName
+if ($PSBoundParameters.ContainsKey('KeyVaultSecretName') -and $KeyVaultSecretName) {
+    Write-Warning 'KeyVaultSecretName is ignored. This collector only stages logs locally.'
+}
+$OutputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
 
 # ---------------------------------------------------------------------------
 # Load configuration
@@ -97,7 +102,6 @@ if ([string]::IsNullOrWhiteSpace($LogRootPath)) {
 
 Write-Verbose "Gateway log path: $LogRootPath"
 
-. (Join-Path $PSScriptRoot 'CollectorHealth.ps1')
 if (-not (Test-Path $LogRootPath)) {
     Write-CollectorHealth -CollectorName 'Collect-GatewayLogs' -OutputPath $OutputPath -CollectionErrors @("Missing log path: $LogRootPath")
     Write-Warning "Gateway log path does not exist: $LogRootPath"
@@ -199,7 +203,7 @@ foreach ($file in $newFiles) {
             throw "Source file changed during collection; will retry: $($file.FullName)"
         }
         $digest = [BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-', '')
-        $identity = "$($env:COMPUTERNAME)|$($file.FullName)|$digest"
+        $identity = "$gatewayHostName|$($file.FullName)|$digest"
         $id = [BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($identity))).Replace('-', '')
         if ($completed.ContainsKey($id)) { continue }
         $outputFile = Join-Path $OutputPath "gateway_logs_$id.json"
@@ -221,7 +225,7 @@ foreach ($file in $newFiles) {
             SourceFile       = $file.FullName
             SourceFileName   = $file.Name
             LogType          = $logType
-            GatewayHostName  = $env:COMPUTERNAME
+            GatewayHostName  = $gatewayHostName
             FileLastWriteUtc = $file.LastWriteTimeUtc.ToString("o")
             CollectedAtUtc   = (Get-Date).ToUniversalTime().ToString("o")
             RawCsvContent    = $rawContent

@@ -141,6 +141,18 @@ Describe 'Collect-NetworkMetrics' {
             $r.LatencyProbe.LatencyMs_avg | Should -Be 40
         }
 
+        It 'excludes non-throwing timeout samples from latency and reports degraded collection' {
+            Mock Get-Counter { @() }
+            Mock Test-Connection {
+                [pscustomobject]@{ Status='TimedOut'; Latency=0 }
+                [pscustomobject]@{ Status='Success'; Latency=40 }
+            }
+            $r = Invoke-Collector
+            $r.LatencyProbe.LatencyMs_avg | Should -Be 40
+            $r.LatencyProbe.ProbeCount | Should -Be 1
+            ($r.CollectionErrors -join ' ') | Should -Match 'Latency probe'
+        }
+
         It 'records a CollectionError and an Error field when the probe target is unreachable' {
             Mock -CommandName Get-Counter -MockWith { @() }
             Mock -CommandName Test-Connection -MockWith { throw 'destination host unreachable' }

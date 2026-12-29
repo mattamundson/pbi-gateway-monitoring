@@ -56,6 +56,8 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'CollectorHealth.ps1')
+$gatewayHostName = Get-CollectorHostName
 
 if (-not (Test-Path $OutputPath)) { New-Item -ItemType Directory -Path $OutputPath | Out-Null }
 
@@ -129,7 +131,7 @@ if ([string]::IsNullOrWhiteSpace($SpoolPath)) {
 
 $result = @{
     CollectedAtUtc                       = $collectedAtUtc.ToString("o")
-    GatewayHostName                      = $env:COMPUTERNAME
+    GatewayHostName                      = $gatewayHostName
     CollectorName                        = "Collect-DiskSpool"
     SpoolPath                            = $SpoolPath
     SpoolPathExists                      = $false
@@ -302,7 +304,6 @@ $result | ConvertTo-Json -Depth 5 | Out-File $outputFile -Encoding UTF8
 
 # Health sidecar -- the ONLY channel by which a failing collector becomes visible
 # in the lakehouse. Without it, every CollectionError above dies on this host.
-. (Join-Path $PSScriptRoot 'CollectorHealth.ps1')
 Write-CollectorHealth -CollectorName 'Collect-DiskSpool' -OutputPath $OutputPath `
     -CollectionErrors $result.CollectionErrors -CollectedAtUtc $collectedAtUtc `
     -RecordCount 1 -Context @{

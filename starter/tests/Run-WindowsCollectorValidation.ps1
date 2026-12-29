@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if (-not $IsWindows) { throw 'Native collector validation requires Windows, not WSL/Linux.' }
-$ResultPath = [IO.Path]::GetFullPath($ResultPath)
+$ResultPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ResultPath)
 . (Join-Path $PSScriptRoot '../collectors/CollectorModuleVersions.ps1')
 $lock = Get-CollectorModuleLock
 $packages = @(@{Name='Pester';Version=$lock.Pester}) + @($lock.Gateway) + @($lock.PowerBI)
@@ -47,11 +47,26 @@ try {
         Write-Information "$($pkg.Name) $($pkg.Version)" -InformationAction Continue
     }
     # Resolve actual Windows commands and vendor commands; no calls to vendor APIs.
-    $requiredCommands = @('Get-WinEvent','Get-Counter','Get-CimInstance','Get-PSDrive','Test-Connection',
-        'Connect-DataGatewayServiceAccount','Disconnect-DataGatewayServiceAccount','Get-DataGatewayAvailableUpdates',
-        'Get-DataGatewayCluster','Get-DataGatewayClusterDatasource','Get-DataGatewayClusterDatasourceStatus',
-        'Connect-PowerBIServiceAccount','Disconnect-PowerBIServiceAccount','Get-PowerBIDataset','Invoke-PowerBIRestMethod')
-    foreach ($command in $requiredCommands) { Get-Command $command -ErrorAction Stop | Out-Null }
+    $requiredCommands = [ordered]@{
+        'Get-WinEvent' = @('FilterHashtable')
+        'Get-Counter' = @('Counter','SampleInterval','MaxSamples')
+        'Get-CimInstance' = @('ClassName','Filter')
+        'Get-PSDrive' = @('PSProvider')
+        'Test-Connection' = @('ComputerName','Count')
+        'Connect-DataGatewayServiceAccount' = @('TenantId','ApplicationId','ClientSecret')
+        'Disconnect-DataGatewayServiceAccount' = @()
+        'Get-DataGatewayAvailableUpdates' = @()
+        'Get-DataGatewayCluster' = @('Scope')
+        'Get-DataGatewayClusterDatasource' = @('GatewayClusterId')
+        'Get-DataGatewayClusterDatasourceStatus' = @('GatewayClusterId','GatewayClusterDatasourceId')
+        'Connect-PowerBIServiceAccount' = @('ServicePrincipal','Credential','Tenant')
+        'Disconnect-PowerBIServiceAccount' = @()
+        'Get-PowerBIDataset' = @('Scope')
+        'Invoke-PowerBIRestMethod' = @('Url','Method')
+    }
+    foreach ($command in $requiredCommands.GetEnumerator()) {
+        Assert-CollectorCommand -Name $command.Key -Parameters $command.Value
+    }
     # Native read-only probes: do not print event contents or contact a gateway.
     $logs = @(Get-WinEvent -ListLog Application,System -ErrorAction Stop)
     if ($logs.Count -ne 2) { throw 'Application and System log metadata must both be accessible.' }

@@ -63,6 +63,7 @@ function Get-GatewayVersionStaleness {
         Unknown       installed version unparseable / no ladder to compare against
     #>
     [CmdletBinding()]
+    [OutputType([Collections.Specialized.OrderedDictionary])]
     param(
         [string]$InstalledVersion,
         [string[]]$AvailableVersions = @(),

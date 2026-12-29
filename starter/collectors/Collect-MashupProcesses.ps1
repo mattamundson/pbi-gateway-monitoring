@@ -41,27 +41,30 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'CollectorHealth.ps1')
+$gatewayHostName = Get-CollectorHostName
 if (-not (Test-Path $OutDir)) { New-Item -ItemType Directory -Path $OutDir -Force | Out-Null }
 
 $patternRegex = ($ProcessPatterns -join '|')
 $logicalCores = [Environment]::ProcessorCount
 
 # --- take two CPU-time snapshots to derive a real interval CPU% ----------------
-function Get-MatchingProcs {
+function Get-MatchingProcess {
     Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $patternRegex }
 }
 
 $collectionErrors = @()
 $snap1 = @{}
-foreach ($p in Get-MatchingProcs) {
-    try { $snap1[$p.Id] = $p.TotalProcessorTime.TotalMilliseconds } catch {}
+foreach ($p in Get-MatchingProcess) {
+    try { $snap1[$p.Id] = $p.TotalProcessorTime.TotalMilliseconds }
+    catch { $collectionErrors += "CPU baseline unavailable for PID $($p.Id)." }
 }
 Start-Sleep -Milliseconds $CpuSampleMs
 $collectedAtUtc = (Get-Date).ToUniversalTime()
 $nowUtc = $collectedAtUtc.ToString('o')
 
 $records = New-Object System.Collections.Generic.List[object]
-foreach ($p in Get-MatchingProcs) {
+foreach ($p in Get-MatchingProcess) {
     try {
         $cpuMsNow = $p.TotalProcessorTime.TotalMilliseconds
         $cpuMsPrev = if ($snap1.ContainsKey($p.Id)) { $snap1[$p.Id] } else { $cpuMsNow }
@@ -75,7 +78,7 @@ foreach ($p in Get-MatchingProcs) {
         $records.Add([pscustomobject]@{
                 CollectedAtUtc    = $nowUtc
                 GatewayObjectId   = $GatewayObjectId
-                HostName          = $env:COMPUTERNAME
+                HostName          = $gatewayHostName
                 ProcessId         = $p.Id
                 ProcessName       = $p.Name
                 IsMashupContainer = $isMashup
@@ -108,7 +111,6 @@ Write-Host "Wrote $($records.Count) process record(s) -> $outFile"
 # This collector had no health sidecar at all until now -- silently indistinguishable
 # from a healthy 0-process run whether Get-Process enumeration was denied, the process
 # patterns stopped matching after a gateway upgrade, or it genuinely found nothing.
-. (Join-Path $PSScriptRoot 'CollectorHealth.ps1')
 Write-CollectorHealth -CollectorName 'Collect-MashupProcesses' -OutputPath $OutDir `
     -CollectionErrors $collectionErrors -CollectedAtUtc $collectedAtUtc `
     -RecordCount $records.Count

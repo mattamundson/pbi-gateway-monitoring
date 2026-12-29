@@ -31,3 +31,24 @@ function Import-LockedCollectorModuleSet {
         }
     }
 }
+
+# Resolve a collector invocation against actual command metadata. Checking
+# each flag separately can accept mutually exclusive vendor parameter sets.
+function Assert-CollectorCommand {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [string[]]$Parameters = @()
+    )
+    $command = Get-Command -Name $Name -ErrorAction Stop
+    if ($Parameters.Count -eq 0) { return }
+    foreach ($set in $command.ParameterSets) {
+        $accepted = @{}
+        foreach ($parameter in $set.Parameters) {
+            $accepted[$parameter.Name] = $true
+            foreach ($alias in $parameter.Aliases) { $accepted[$alias] = $true }
+        }
+        if (@($Parameters | Where-Object { -not $accepted.ContainsKey($_) }).Count -eq 0) { return }
+    }
+    throw "$Name has no compatible parameter set for $($Parameters -join ', ')."
+}

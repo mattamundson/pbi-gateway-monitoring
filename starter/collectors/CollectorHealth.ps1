@@ -36,6 +36,11 @@
 # be the thing that breaks a collection run.
 # =============================================================================
 
+function Get-CollectorHostName {
+    if ([string]::IsNullOrWhiteSpace($env:COMPUTERNAME)) { return [Environment]::MachineName }
+    return $env:COMPUTERNAME
+}
+
 function Write-CollectorHealth {
     [CmdletBinding()]
     param(
@@ -69,6 +74,10 @@ function Write-CollectorHealth {
     )
 
     try {
+        $gatewayHostName = Get-CollectorHostName
+        # .NET file operations resolve relative paths against the process directory,
+        # which can differ from the PowerShell location after Push-Location.
+        $OutputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
         $errs = @($CollectionErrors | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
 
         $status = if ($errs.Count -gt 0) { "DEGRADED" }
@@ -78,7 +87,7 @@ function Write-CollectorHealth {
         $health = [ordered]@{
             CollectorName    = $CollectorName
             CollectedAtUtc   = $CollectedAtUtc.ToString("o")
-            GatewayHostName  = $env:COMPUTERNAME
+            GatewayHostName  = $gatewayHostName
             Status           = $status
             ErrorCount       = $errs.Count
             CollectionErrors = $errs
@@ -93,7 +102,7 @@ function Write-CollectorHealth {
             New-Item -ItemType Directory -Path $OutputPath -Force | Out-Null
         }
 
-        $stamp = $CollectedAtUtc.ToString("yyyyMMdd_HHmmss_fffffff") + "_" + $env:COMPUTERNAME
+        $stamp = $CollectedAtUtc.ToString("yyyyMMdd_HHmmss_fffffff") + "_" + $gatewayHostName
         $file = Join-Path $OutputPath "collector_health_${CollectorName}_${stamp}_$([guid]::NewGuid().ToString('N')).json"
         $temp = "$file.tmp"
         try {
