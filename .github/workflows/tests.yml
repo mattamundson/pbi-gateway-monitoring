@@ -8,6 +8,7 @@ on:
       - 'docs/roadmap_tasks.json'
       - 'docs/TASKLIST.md'
       - 'scripts/render_tasklist.py'
+      - 'scripts/run_local_checks.py'
       - '.github/workflows/tests.yml'
   pull_request:
     paths:
@@ -16,6 +17,7 @@ on:
       - 'docs/roadmap_tasks.json'
       - 'docs/TASKLIST.md'
       - 'scripts/render_tasklist.py'
+      - 'scripts/run_local_checks.py'
       - '.github/workflows/tests.yml'
   workflow_dispatch:
 
@@ -233,23 +235,4 @@ jobs:
       # Execute the Deploy_TenantExtract orchestrator's code cells in MOCK mode so
       # the wired chain (tenant_doctor -> 00 -> 01a -> 04) can't silently break.
       - name: Run Deploy_TenantExtract orchestrator (mock)
-        env:
-          TENANT_EXTRACT_MOCK: '1'
-          TENANT_DOCTOR_MOCK: '1'
-          FORCE_JSON_LANDING: '1'
-          CAPACITY_BRIDGE_MODE: mock
-          BRONZE_LANDING_PATH: ${{ runner.temp }}/nexus_deploy/bronze
-          GOLD_LANDING_PATH: ${{ runner.temp }}/nexus_deploy/gold
-          NB_DIR: starter/notebooks
-          CONFIG_PATH: starter/config/config.sample.json
-        run: |
-          python - <<'PY'
-          import json
-          nb = json.load(open("starter/deploy/Deploy_TenantExtract.ipynb"))
-          g = {}
-          for i, c in enumerate(nb["cells"]):
-              if c["cell_type"] == "code":
-                  exec(compile("".join(c["source"]), f"cell{i}", "exec"), g)
-          assert g["cap_rows"] == 60 and g["gold_counts"]["gold_inventory"] == 4, "deploy chain regression"
-          print("Deploy_TenantExtract mock chain OK")
-          PY
+        run: python -S starter/tests/test_mock_deployment.py

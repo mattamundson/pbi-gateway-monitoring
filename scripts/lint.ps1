@@ -1,10 +1,10 @@
-#requires -Version 7
+﻿#requires -Version 7
 <#
 .SYNOPSIS
     Local PSScriptAnalyzer lint for the kit's PowerShell scripts.
 
 .DESCRIPTION
-    Runs PSScriptAnalyzer over ./scripts using the repo's
+    Runs PSScriptAnalyzer over scripts, collectors, deployment helpers and the Windows runner using
     PSScriptAnalyzerSettings.psd1. Use this instead of (or alongside) the CI
     workflow — handy when no GitHub Actions runner is available.
 
@@ -13,7 +13,7 @@
     but non-blocking), so it can also gate a pre-commit hook.
 
 .PARAMETER Path
-    Folder to scan. Default: the scripts folder next to this file.
+    Optional file or folder to scan. Defaults to the same paths as CI.
 
 .PARAMETER FailOnWarning
     Also fail (exit 1) on Warning-severity findings, not just Errors.
@@ -35,22 +35,22 @@ $ErrorActionPreference = "Stop"
 # Resolve paths relative to the repo root (this script lives in ./scripts)
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $repoRoot  = Split-Path -Parent $scriptDir
-if (-not $Path) { $Path = $scriptDir }
 $settings = Join-Path $repoRoot "PSScriptAnalyzerSettings.psd1"
-
-# Ensure analyzer is available
-if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
-    Write-Host "Installing PSScriptAnalyzer (CurrentUser)..." -ForegroundColor Cyan
-    Install-Module -Name PSScriptAnalyzer -Force -Scope CurrentUser -AllowClobber
+$version = [version]'1.24.0'
+if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer | Where-Object Version -EQ $version)) {
+    Install-Module -Name PSScriptAnalyzer -RequiredVersion $version -Scope CurrentUser -Force
 }
-Import-Module PSScriptAnalyzer
+Import-Module PSScriptAnalyzer -RequiredVersion $version -ErrorAction Stop
 
-$invoke = @{ Path = $Path; Recurse = $true }
-if (Test-Path $settings) { $invoke.Settings = $settings }
-else { Write-Host "[!] Settings file not found ($settings) — using defaults." -ForegroundColor Yellow }
-
-Write-Host "Analyzing $Path ..." -ForegroundColor Cyan
-$results = Invoke-ScriptAnalyzer @invoke
+$targets = if ($Path) { $Path } else {
+    'scripts', 'starter/collectors', 'starter/deploy', 'starter/tests/Run-WindowsCollectorValidation.ps1' |
+        ForEach-Object { Join-Path $repoRoot $_ }
+}
+$results = foreach ($target in $targets) {
+    if (-not (Test-Path -LiteralPath $target)) { throw "Missing analysis target $target" }
+    Write-Host "Analyzing $target ..."
+    Invoke-ScriptAnalyzer -Path $target -Recurse -Settings $settings -ErrorAction Stop
+}
 
 if (-not $results) {
     Write-Host "No issues found." -ForegroundColor Green

@@ -1,4 +1,4 @@
-#requires -Version 7
+﻿#requires -Version 7
 <#
 .SYNOPSIS
     One-command per-node deployer for Microsoft Fabric Platform Monitoring (FPM)

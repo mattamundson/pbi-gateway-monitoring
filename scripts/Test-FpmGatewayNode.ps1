@@ -1,4 +1,4 @@
-#requires -Version 7
+﻿#requires -Version 7
 <#
 .SYNOPSIS
     Post-deploy health validator for a Fabric Platform Monitoring (FPM)
@@ -81,53 +81,53 @@ $modDir    = Join-Path $InstallRoot "Modules"
 $configPath = Join-Path $configDir "Config.json"
 
 # ---------- 1. LAYOUT ----------
-if (Test-Path $InstallRoot) { Add-Check "InstallRoot exists" PASS $InstallRoot }
-else { Add-Check "InstallRoot exists" FAIL "Not found: $InstallRoot"; }
+if (Test-Path $InstallRoot) { Add-Check -Name "InstallRoot exists" -Status PASS -Detail $InstallRoot }
+else { Add-Check -Name "InstallRoot exists" -Status FAIL -Detail "Not found: $InstallRoot"; }
 
 foreach ($s in @("Run-GatewayHeartbeat.ps1","Run-UploadGatewayLogs.ps1","Get-DataGatewayInfo.ps1","Setup-UpdateConfiguration.ps1")) {
     $p = Join-Path $InstallRoot $s
-    if (Test-Path $p) { Add-Check "Script: $s" PASS "" } else { Add-Check "Script: $s" FAIL "missing" }
+    if (Test-Path $p) { Add-Check -Name "Script: $s" -Status PASS -Detail "" } else { Add-Check -Name "Script: $s" -Status FAIL -Detail "missing" }
 }
-if (Get-ChildItem $modDir -Filter *.psm1 -ErrorAction SilentlyContinue) { Add-Check "Modules\*.psm1 present" PASS "" }
-else { Add-Check "Modules\*.psm1 present" FAIL "no .psm1 in $modDir" }
+if (Get-ChildItem $modDir -Filter *.psm1 -ErrorAction SilentlyContinue) { Add-Check -Name "Modules\*.psm1 present" -Status PASS -Detail "" }
+else { Add-Check -Name "Modules\*.psm1 present" -Status FAIL -Detail "no .psm1 in $modDir" }
 
 # ---------- 2. CONFIG ----------
 $cfg = $null
 if (Test-Path $configPath) {
     try {
         $cfg = Get-Content $configPath -Raw | ConvertFrom-Json
-        Add-Check "config.json valid JSON" PASS ""
-    } catch { Add-Check "config.json valid JSON" FAIL $_.Exception.Message }
-} else { Add-Check "config.json present" FAIL "missing: $configPath" }
+        Add-Check -Name "config.json valid JSON" -Status PASS -Detail ""
+    } catch { Add-Check -Name "config.json valid JSON" -Status FAIL -Detail $_.Exception.Message }
+} else { Add-Check -Name "config.json present" -Status FAIL -Detail "missing: $configPath" }
 
 if ($cfg) {
-    if ($cfg.GatewayId) { Add-Check "GatewayId set" PASS $cfg.GatewayId }
-    else { Add-Check "GatewayId set" FAIL "empty — run Setup-UpdateConfiguration" }
+    if ($cfg.GatewayId) { Add-Check -Name "GatewayId set" -Status PASS -Detail $cfg.GatewayId }
+    else { Add-Check -Name "GatewayId set" -Status FAIL -Detail "empty — run Setup-UpdateConfiguration" }
 
     $sp = $cfg.ServicePrincipal
-    if ($sp -and $sp.AppId) { Add-Check "SP AppId set" PASS $sp.AppId } else { Add-Check "SP AppId set" FAIL "empty" }
-    if ($sp -and $sp.SecretText) { Add-Check "SP SecretText present" PASS "(encrypted; correctness not verifiable locally)" }
-    else { Add-Check "SP SecretText present" FAIL "empty — re-run Setup-UpdateConfiguration ON THIS NODE" }
+    if ($sp -and $sp.AppId) { Add-Check -Name "SP AppId set" -Status PASS -Detail $sp.AppId } else { Add-Check -Name "SP AppId set" -Status FAIL -Detail "empty" }
+    if ($sp -and $sp.SecretText) { Add-Check -Name "SP SecretText present" -Status PASS -Detail "(encrypted; correctness not verifiable locally)" }
+    else { Add-Check -Name "SP SecretText present" -Status FAIL -Detail "empty — re-run Setup-UpdateConfiguration ON THIS NODE" }
 
     $cs = $cfg.EventHubs.ConnectionStrings
     $hb = $cs | Where-Object { $_.Report -eq "Heartbeat" -and $_.EventHubConnectionString }
     $rp = $cs | Where-Object { $_.Report -eq "Reports"   -and $_.EventHubConnectionString }
-    if ($hb) { Add-Check "EventHub: Heartbeat conn str" PASS "" } else { Add-Check "EventHub: Heartbeat conn str" FAIL "missing" }
-    if ($rp) { Add-Check "EventHub: Reports conn str"   PASS "" } else { Add-Check "EventHub: Reports conn str"   FAIL "missing" }
+    if ($hb) { Add-Check -Name "EventHub: Heartbeat conn str" -Status PASS -Detail "" } else { Add-Check -Name "EventHub: Heartbeat conn str" -Status FAIL -Detail "missing" }
+    if ($rp) { Add-Check -Name "EventHub: Reports conn str" -Status PASS -Detail "" } else { Add-Check -Name "EventHub: Reports conn str" -Status FAIL -Detail "missing" }
 
     if ($cfg.GatewayLogsPath) {
         $cfgLog = @($cfg.GatewayLogsPath)[0]
         if ($cfgLog) { $GatewayLogPath = $cfgLog }  # trust the config's path if present
-        Add-Check "Config gateway log path" INFO $cfgLog
+        Add-Check -Name "Config gateway log path" -Status INFO -Detail $cfgLog
     }
 }
 
 # ---------- 3. MODULES ----------
 foreach ($mod in @("Az.Accounts","Az.Storage","DataGateway","MicrosoftPowerBIMgmt")) {
-    if (Get-Module -ListAvailable -Name $mod) { Add-Check "Module: $mod" PASS "" }
+    if (Get-Module -ListAvailable -Name $mod) { Add-Check -Name "Module: $mod" -Status PASS -Detail "" }
     else {
         $st = if ($mod -eq "MicrosoftPowerBIMgmt") { "WARN" } else { "FAIL" }  # PBIMgmt only needed for NodeInfo
-        Add-Check "Module: $mod" $st "not installed"
+        Add-Check -Name "Module: $mod" -Status $st -Detail "not installed"
     }
 }
 
@@ -135,9 +135,9 @@ foreach ($mod in @("Az.Accounts","Az.Storage","DataGateway","MicrosoftPowerBIMgm
 $gwProc = Get-Process -Name "Microsoft.PowerBI.EnterpriseGateway" -ErrorAction SilentlyContinue
 if ($gwProc) {
     $ver = ($gwProc | Select-Object -First 1).FileVersion
-    Add-Check "Gateway process running" PASS ("PID $($gwProc.Id -join ',') v$ver")
+    Add-Check -Name "Gateway process running" -Status PASS -Detail ("PID $($gwProc.Id -join ',') v$ver")
 } else {
-    Add-Check "Gateway process running" FAIL "Microsoft.PowerBI.EnterpriseGateway not found — gateway service down?"
+    Add-Check -Name "Gateway process running" -Status FAIL -Detail "Microsoft.PowerBI.EnterpriseGateway not found — gateway service down?"
 }
 
 # ---------- 5. SCHEDULED TASKS ----------
@@ -148,32 +148,31 @@ $taskExpect = @{
 }
 foreach ($tn in $taskExpect.Keys) {
     $t = Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
-    if (-not $t) { Add-Check "Task: $tn" FAIL "not registered"; continue }
+    if (-not $t) { Add-Check -Name "Task: $tn" -Status FAIL -Detail "not registered"; continue }
     $state = $t.State.ToString()
     $info  = Get-ScheduledTaskInfo -TaskName $tn -ErrorAction SilentlyContinue
     $last  = if ($info) { "lastRun=$($info.LastRunTime) result=0x{0:X}" -f $info.LastTaskResult } else { "" }
-    $want  = $taskExpect[$tn]
-    if ($tn -like "*Heartbeat" -or $tn -like "*UploadLogs") {
-        if ($state -eq "Running") { Add-Check "Task: $tn" PASS "$state; $last" }
-        elseif ($state -eq "Ready") { Add-Check "Task: $tn" WARN "Ready but not Running (boot loop expected to be Running). $last" }
-        else { Add-Check "Task: $tn" FAIL "$state; $last" }
+    if ($taskExpect[$tn] -eq "Running") {
+        if ($state -eq "Running") { Add-Check -Name "Task: $tn" -Status PASS -Detail "$state; $last" }
+        elseif ($state -eq "Ready") { Add-Check -Name "Task: $tn" -Status WARN -Detail "Ready but not Running (boot loop expected to be Running). $last" }
+        else { Add-Check -Name "Task: $tn" -Status FAIL -Detail "$state; $last" }
     } else {
-        if ($state -in @("Ready","Running")) { Add-Check "Task: $tn" PASS "$state; $last" }
-        else { Add-Check "Task: $tn" WARN "$state; $last" }
+        if ($state -in @("Ready","Running")) { Add-Check -Name "Task: $tn" -Status PASS -Detail "$state; $last" }
+        else { Add-Check -Name "Task: $tn" -Status WARN -Detail "$state; $last" }
     }
 }
 
 # ---------- 6/7. LOG FRESHNESS ----------
 function Test-Fresh {
-    param([string]$Path,[string]$Label)
-    if (-not (Test-Path $Path)) { Add-Check $Label WARN "no file at $Path (script may not have written yet)"; return }
+    param([string]$Path,[string]$Label,[int]$LimitMinutes)
+    if (-not (Test-Path $Path)) { Add-Check -Name $Label -Status WARN -Detail "no file at $Path (script may not have written yet)"; return }
     $age = ($now - (Get-Item $Path).LastWriteTime).TotalMinutes
     $ageStr = "{0:N1} min old" -f $age
-    if ($age -le $FreshMinutes) { Add-Check $Label PASS $ageStr }
-    else { Add-Check $Label WARN "$ageStr (> $FreshMinutes min — is the task running?)" }
+    if ($age -le $LimitMinutes) { Add-Check -Name $Label -Status PASS -Detail $ageStr }
+    else { Add-Check -Name $Label -Status WARN -Detail "$ageStr (> $LimitMinutes min — is the task running?)" }
 }
-Test-Fresh (Join-Path $logDir "Heartbeat.log")          "Heartbeat log advancing"
-Test-Fresh (Join-Path $logDir "GatewayMonitoring.log")  "Upload log advancing"
+Test-Fresh -Path (Join-Path $logDir "Heartbeat.log") -Label "Heartbeat log advancing" -LimitMinutes $FreshMinutes
+Test-Fresh -Path (Join-Path $logDir "GatewayMonitoring.log") -Label "Upload log advancing" -LimitMinutes $FreshMinutes
 
 # newest gateway report file age (data the uploader ships)
 if (Test-Path $GatewayLogPath) {
@@ -181,10 +180,10 @@ if (Test-Path $GatewayLogPath) {
               Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($newest) {
         $age = ($now - $newest.LastWriteTime).TotalMinutes
-        Add-Check "Newest gateway Report_*.log" INFO ("{0} ({1:N1} min old)" -f $newest.Name,$age)
-    } else { Add-Check "Newest gateway Report_*.log" INFO "none found (gateway idle / no jobs yet)" }
+        Add-Check -Name "Newest gateway Report_*.log" -Status INFO -Detail ("{0} ({1:N1} min old)" -f $newest.Name,$age)
+    } else { Add-Check -Name "Newest gateway Report_*.log" -Status INFO -Detail "none found (gateway idle / no jobs yet)" }
 } else {
-    Add-Check "Gateway log path" WARN "not found: $GatewayLogPath"
+    Add-Check -Name "Gateway log path" -Status WARN -Detail "not found: $GatewayLogPath"
 }
 
 # ---------- 8. RECENT ERRORS IN NODE LOGS ----------
@@ -197,8 +196,8 @@ foreach ($lf in @("Heartbeat.log","GatewayMonitoring.log")) {
         if ($recent) { $errHits += $recent.Count }
     }
 }
-if ($errHits -eq 0) { Add-Check "Recent errors in node logs" PASS "none in last 200 lines" }
-else { Add-Check "Recent errors in node logs" WARN "$errHits matching line(s) — inspect $logDir" }
+if ($errHits -eq 0) { Add-Check -Name "Recent errors in node logs" -Status PASS -Detail "none in last 200 lines" }
+else { Add-Check -Name "Recent errors in node logs" -Status WARN -Detail "$errHits matching line(s) — inspect $logDir" }
 
 # ---------- OUTPUT ----------
 $fail = ($results | Where-Object Status -eq "FAIL").Count

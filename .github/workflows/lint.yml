@@ -27,36 +27,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install PSScriptAnalyzer
+      - name: Run pinned PSScriptAnalyzer on all operational scripts
         shell: pwsh
-        run: |
-          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
-          Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.24.0 -Force -Scope CurrentUser
-
-      - name: Run analyzer
-        shell: pwsh
-        run: |
-          $settings = Join-Path $PWD 'PSScriptAnalyzerSettings.psd1'
-          # Extended from ./scripts to include the collectors and deploy scripts.
-          # These run on customer production gateway hosts and had ZERO static
-          # analysis in CI (the audit's finding). Fails only on Error severity;
-          # the pre-existing collector warnings are reported but non-blocking.
-          # Invoke-ScriptAnalyzer -Path takes a SINGLE string, not an array, so
-          # scan each directory in turn and aggregate. (Passing an array throws
-          # "Cannot convert System.Object[] to String required by parameter Path".)
-          $paths = @('./scripts', './starter/collectors', './starter/deploy', './starter/tests/Run-WindowsCollectorValidation.ps1') |
-            Where-Object { Test-Path $_ }
-          $results = foreach ($p in $paths) {
-            Invoke-ScriptAnalyzer -Path $p -Recurse -Settings $settings
-          }
-          if ($results) {
-            $results | Format-Table -AutoSize | Out-String | Write-Host
-          } else {
-            Write-Host "No issues found."
-          }
-          # Fail the build only on Error-severity findings; warnings are reported but non-blocking.
-          $errors = $results | Where-Object Severity -eq 'Error'
-          if ($errors) {
-            Write-Host "::error::PSScriptAnalyzer found $($errors.Count) error-severity issue(s)."
-            exit 1
-          }
+        run: ./scripts/lint.ps1 -FailOnWarning
