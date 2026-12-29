@@ -153,6 +153,21 @@ class GatewayRegressionTests(unittest.TestCase):
         self.write_table("silver_query_execution", rows, schema)
         return origin
 
+    def test_hundred_nodes_with_shared_cluster_labels(self):
+        gold = load_notebook("03_gold_aggregate.py", "fleet_100")
+        at = datetime(2026, 7, 2, 10)
+        nodes = [(f"gw-{i:03d}", f"c-{i//10}", "shared name", at) for i in range(100)]
+        self.write_table("bronze_gateway_inventory", nodes,
+                         "GatewayObjectId string, GatewayClusterId string, GatewayClusterName string, CollectedAtUTC timestamp")
+        self.write_table("silver_query_execution", [(n[0], at) for n in nodes],
+                         "GatewayObjectId string, QueryExecutionEndTimeUTC timestamp")
+        gold.build_gold_cluster_load()
+        rows = self.read_table("gold_cluster_load").collect()
+        self.assertEqual(len(rows), 10)
+        self.assertEqual({r.GatewayClusterId for r in rows}, {n[1] for n in nodes})
+        self.assertTrue(all((r.node_count, r.total_cluster_queries, r.queries_per_node_cv,
+                             r.hottest_node_query_pct) == (10, 10, 0.0, 10.0) for r in rows))
+
     def test_cluster_hour_tie_and_membership(self):
         gold = load_notebook("03_gold_aggregate.py", "cluster_hour")
         at = datetime(2026, 7, 2, 10)

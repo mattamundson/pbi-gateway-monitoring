@@ -5,6 +5,8 @@ on:
     paths:
       - 'starter/**'
       - 'requirements-dev.txt'
+      - 'VERSION'
+      - 'scripts/lint.ps1'
       - 'docs/roadmap_tasks.json'
       - 'docs/TASKLIST.md'
       - 'scripts/render_tasklist.py'
@@ -14,6 +16,8 @@ on:
     paths:
       - 'starter/**'
       - 'requirements-dev.txt'
+      - 'VERSION'
+      - 'scripts/lint.ps1'
       - 'docs/roadmap_tasks.json'
       - 'docs/TASKLIST.md'
       - 'scripts/render_tasklist.py'
@@ -103,6 +107,23 @@ jobs:
       # thresholds and rule count.
       - name: Check activator-rules.md is in sync with its source JSON (T4)
         run: python starter/alerting/generate_rules_md.py --check
+
+  infra:
+    name: Offline infrastructure contracts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.11.4'
+      - working-directory: starter/deploy/infra
+        run: |
+          terraform fmt -check
+          terraform init -backend=false -input=false
+          terraform validate
+          terraform test
+      - name: Parse collector staging playbook
+        run: ruby -ryaml -e 'YAML.safe_load_file("starter/deploy/fleet-stage.yml")'
 
   kql:
     name: KQL syntax and column contracts

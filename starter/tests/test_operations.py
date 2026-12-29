@@ -88,6 +88,26 @@ class Shadow(unittest.TestCase):
         self.db = sh.connect()
         self.addCleanup(self.db.close)
 
+    def test_fleet_manifest_scope_and_multiplicity(self):
+        import fleet
+        config = json.loads((ROOT/"config/fleet.sample.json").read_text())
+        plan = fleet.manifest(config)
+        self.assertEqual(len(plan["files"]), 11)
+        self.assertNotIn("spoolPath", plan["hosts"]["gw-01"]["gateway"])
+        self.assertIn("spoolPath", plan["hosts"]["gw-02"]["gateway"])
+        config["clusters"][0]["hosts"] = [{"id":f"host-{i}"} for i in range(99)]
+        self.assertEqual(len(fleet.hosts(config)),100)
+        config["clusters"][1]["hosts"].append({"id":"host-1"})
+        with self.assertRaises(ValueError):
+            fleet.hosts(config)
+        grants = {("a","lab","east")}
+        self.assertTrue(fleet.visible("a",grants,"lab","east"))
+        self.assertFalse(fleet.visible("a",grants,"other","east"))
+        self.assertFalse(fleet.visible(None,grants,"lab","east"))
+        old = [{"k":1},{"k":1},{"k":None}]
+        new = [{"k":1,"added":True},{"k":None},{"k":2}]
+        self.assertEqual(fleet.reconcile(old,new,["k"]), {"missing":1,"extra":1})
+
     def test_rules_and_replay(self):
         first = sh.simulate(self.db)
         self.assertEqual(first, sh.simulate(self.db))

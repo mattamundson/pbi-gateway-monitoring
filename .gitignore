@@ -74,3 +74,9 @@ starter/tests/KqlCheck/bin/
 starter/tests/KqlCheck/obj/
 **/upload-state.json
 **/gateway-ops.sqlite*
+
+**/.terraform/
+*.tfstate*
+*.tfvars
+**/fleet.local.json
+**/fleet-manifest.json
