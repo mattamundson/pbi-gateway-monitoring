@@ -23,6 +23,7 @@ TABLES = DEF / "tables"
 SCHEMA = {
     "gold_gateway_health": [
         ("GatewayObjectId", "string"), ("last_heartbeat_utc", "dateTime"),
+        ("query_count_5min", "int64"), ("error_count_5min", "int64"),
         ("heartbeat_age_minutes", "double"), ("status_current", "string"), ("cpu_pct_avg", "double"),
         ("system_cpu_avg", "double"), ("mem_kb_avg", "double"),
         ("spool_free_pct", "double"), ("network_utilization_pct_avg", "double"),
@@ -32,11 +33,13 @@ SCHEMA = {
     "gold_query_performance": [
         ("hour_utc", "dateTime"), ("DataSource", "string"), ("QueryType", "string"),
         ("query_count", "int64"), ("error_count", "int64"), ("error_rate_pct", "double"),
-        ("duration_avg_ms", "double"), ("duration_p95_ms", "double"), ("duration_max_ms", "double"),
+        ("duration_avg_ms", "double"), ("duration_p95_ms", "double"), ("duration_max_ms", "int64"),
         ("spool_total_bytes_sum", "int64"), ("spool_writing_ms_avg", "double"),
-        ("spooled_pct", "double"), ("artifact_id", "string"),
+        ("spool_write_ms_sum", "int64"), ("spooled_count", "int64"),
+        ("spooled_pct", "double"), ("GatewayObjectId", "string"), ("_partition_date", "dateTime"),
     ],
     "gold_cluster_load": [
+        ("_partition_date", "dateTime"),
         ("GatewayClusterName", "string"), ("queries_per_node_cv", "double"),
         ("hottest_node_query_pct", "double"), ("node_count", "int64"),
     ],
@@ -46,12 +49,15 @@ SCHEMA = {
         ("status_current", "string"), ("Version", "string"),
     ],
     "silver_triage": [
+        ("_partition_date", "dateTime"), ("GatewayObjectId", "string"),
         ("DataSource", "string"), ("ErrorMessage", "string"), ("failure_layer", "string"),
         ("triage_confidence", "string"), ("failure_layer_os_event", "boolean"),
     ],
     "silver_identity_attribution": [
         ("RequestId", "string"), ("artifact_id", "string"),
-        ("attribution_confidence", "string"), ("ExecutingUser", "string"), ("ItemName", "string"),
+        ("attribution_confidence", "string"), ("GatewayObjectId", "string"),
+        ("DataSource", "string"), ("QueryType", "string"), ("QueryTrackingId", "string"),
+        ("QueryExecutionDuration", "int64"), ("_partition_date", "dateTime"),
     ],
     "gold_mashup_health": [
         ("GatewayObjectId", "string"), ("HostName", "string"),
@@ -61,7 +67,8 @@ SCHEMA = {
     # ---- NEW tenant-breadth tables (render empty until tenant-extract pipeline) ----
     "gold_gateway_datasources": [
         ("DatasourceId", "string"), ("DatasourceName", "string"), ("DatasourceType", "string"),
-        ("GatewayClusterName", "string"), ("Status", "string"), ("LastUpdated", "dateTime"),
+        ("GatewayClusterId", "string"), ("GatewayClusterName", "string"),
+        ("Status", "string"), ("StatusSource", "string"), ("CollectedAtUTC", "dateTime"),
     ],
     "gold_capacities": [
         ("CapacityId", "string"), ("CapacityName", "string"), ("Region", "string"),
@@ -69,7 +76,7 @@ SCHEMA = {
     ],
     "gold_activities": [
         ("ActivityId", "string"), ("UserId", "string"), ("Operation", "string"),
-        ("WorkspaceId", "string"), ("CapacityId", "string"), ("ActivityDate", "dateTime"),
+        ("WorkspaceId", "string"), ("CapacityId", "string"), ("ActivityDate", "dateTime"), ("_partition_date", "dateTime"),
     ],
     "gold_inventory": [
         ("ItemId", "string"), ("ItemName", "string"), ("ItemKind", "string"),
@@ -77,16 +84,22 @@ SCHEMA = {
     ],
     "gold_refreshables": [
         ("DatasetId", "string"), ("DatasetName", "string"), ("WorkspaceId", "string"),
-        ("Status", "string"), ("duration_seconds", "double"), ("RefreshDate", "dateTime"),
+        ("Status", "string"), ("duration_seconds", "double"), ("RefreshDate", "dateTime"), ("_partition_date", "dateTime"),
     ],
 }
 
 RELATIONSHIPS = [
     ("gold_dim_gateway", "GatewayObjectId", "gold_gateway_health", "GatewayObjectId"),
     ("gold_dim_gateway", "GatewayObjectId", "gold_mashup_health", "GatewayObjectId"),
-    ("Date", "Date", "gold_query_performance", "hour_utc"),
-    ("Date", "Date", "gold_activities", "ActivityDate"),
-    ("Date", "Date", "gold_refreshables", "RefreshDate"),
+    ("gold_dim_gateway", "GatewayObjectId", "gold_query_performance", "GatewayObjectId"),
+    ("gold_dim_gateway", "GatewayObjectId", "silver_identity_attribution", "GatewayObjectId"),
+    ("gold_dim_gateway", "GatewayObjectId", "silver_triage", "GatewayObjectId"),
+    ("Date", "Date", "silver_triage", "_partition_date"),
+    ("Date", "Date", "gold_cluster_load", "_partition_date"),
+    ("Date", "Date", "gold_query_performance", "_partition_date"),
+    ("Date", "Date", "silver_identity_attribution", "_partition_date"),
+    ("Date", "Date", "gold_activities", "_partition_date"),
+    ("Date", "Date", "gold_refreshables", "_partition_date"),
     ("Date", "Date", "gold_capacities", "_partition_date"),
 ]
 
@@ -131,7 +144,7 @@ def date_table_tmdl():
         "\t// [Unverified] Mark-as-date-table + calculated Date range must be set in Desktop.\n"
         "\tpartition Date = calculated\n"
         "\t\tmode: import\n"
-        "\t\tsource = Calendar(DATE(2024,1,1), DATE(2026,12,31))\n"
+        "\t\tsource = ADDCOLUMNS(CALENDAR(DATE(2024,1,1), DATE(YEAR(TODAY()) + 1,12,31)), \"Year\", YEAR([Date]), \"Month\", FORMAT([Date], \"MMM\"), \"Year-Month\", FORMAT([Date], \"yyyy-MM\"))\n"
     )
 
 

@@ -2,7 +2,7 @@
   "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/pbir/definition/report/1.0.0/schema.json",
   "name": "Nexus Gateway & Fabric Observatory",
   "_label": "[NET-NEW] enhanced report \u2014 12 pages, gateway depth + tenant breadth",
-  "_honesty_note": "PBIR structurally valid; open once in Desktop to finalize DirectLake bindings. No PBIX emitted (Desktop/Fabric-only). Tenant pages render empty until the tenant-extract pipeline lands gold_capacities/activities/inventory/refreshables.",
+  "_honesty_note": "Design scaffold with field hints. Desktop binding and rendering remain unverified. No PBIX emitted (Desktop/Fabric-only). Tenant pages render empty until the tenant-extract pipeline lands gold_capacities/activities/inventory/refreshables.",
   "version": "5.0",
   "themeCollection": {
     "baseTheme": {
@@ -46,9 +46,9 @@
           "z": 0,
           "width": 170,
           "height": 80,
-          "config": "{\"name\": \"Match_Rate_%\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Match Rate %'\"}}}}}]}}}",
+          "config": "{\"name\": \"Attribution_Coverage_%\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Attribution Coverage %'\"}}}}}]}}}",
           "filters": "[]",
-          "_field_hint": "[Match Rate %]"
+          "_field_hint": "[Attribution Coverage %]"
         },
         {
           "x": 734,
@@ -232,6 +232,16 @@
       "visualContainers": [
         {
           "x": 200,
+          "y": 40,
+          "z": 0,
+          "width": 170,
+          "height": 80,
+          "config": "{\"name\": \"Current_Items\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Current Items'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[Active Items]"
+        },
+        {
+          "x": 200,
           "y": 130,
           "z": 0,
           "width": 535,
@@ -269,16 +279,6 @@
           "config": "{\"name\": \"Refresh_Activities\", \"singleVisual\": {\"visualType\": \"areaChart\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Refresh Activities'\"}}}}}]}}}",
           "filters": "[]",
           "_field_hint": "[Refresh Failure Count] by Date"
-        },
-        {
-          "x": 200,
-          "y": 550,
-          "z": 0,
-          "width": 535,
-          "height": 200,
-          "config": "{\"name\": \"Items_Created\", \"singleVisual\": {\"visualType\": \"lineChart\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Items Created'\"}}}}}]}}}",
-          "filters": "[]",
-          "_field_hint": "[Active Items] by Date"
         }
       ]
     },
@@ -341,8 +341,18 @@
           "_field_hint": "[Hottest Node Query %]"
         },
         {
+          "x": 1090,
+          "y": 40,
+          "z": 0,
+          "width": 170,
+          "height": 80,
+          "config": "{\"name\": \"Latest_Latency_P95\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Latest Latency P95'\"}}}}}]}}}",
+          "filters": "[]",
+          "_field_hint": "[Network Latency P95 (ms)]"
+        },
+        {
           "x": 200,
-          "y": 130,
+          "y": 220,
           "z": 0,
           "width": 535,
           "height": 200,
@@ -352,23 +362,13 @@
         },
         {
           "x": 745,
-          "y": 130,
+          "y": 220,
           "z": 0,
           "width": 535,
           "height": 200,
           "config": "{\"name\": \"Cluster_Load_Skew\", \"singleVisual\": {\"visualType\": \"clusteredBarChart\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Cluster Load Skew'\"}}}}}]}}}",
           "filters": "[]",
           "_field_hint": "[Cluster Load Skew Score] by cluster"
-        },
-        {
-          "x": 200,
-          "y": 340,
-          "z": 0,
-          "width": 535,
-          "height": 200,
-          "config": "{\"name\": \"Latency_P95\", \"singleVisual\": {\"visualType\": \"lineChart\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Latency P95'\"}}}}}]}}}",
-          "filters": "[]",
-          "_field_hint": "[Network Latency P95 (ms)] by Date"
         }
       ]
     },
@@ -378,7 +378,7 @@
       "displayOption": "FitToPage",
       "width": 1280,
       "height": 720,
-      "_job_to_be_done": "Who ran what, and how fast? (FLAGSHIP)",
+      "_job_to_be_done": "Which artifacts can we attribute and how fast were their queries?",
       "visualContainers": [
         {
           "x": 200,
@@ -396,9 +396,9 @@
           "z": 0,
           "width": 170,
           "height": 80,
-          "config": "{\"name\": \"Match_Rate_%\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Match Rate %'\"}}}}}]}}}",
+          "config": "{\"name\": \"Attribution_Coverage_%\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Attribution Coverage %'\"}}}}}]}}}",
           "filters": "[]",
-          "_field_hint": "[Match Rate %]"
+          "_field_hint": "[Attribution Coverage %]"
         },
         {
           "x": 556,
@@ -446,9 +446,9 @@
           "z": 0,
           "width": 535,
           "height": 200,
-          "config": "{\"name\": \"Top_Users_by_Load\", \"singleVisual\": {\"visualType\": \"clusteredBarChart\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Top Users by Load'\"}}}}}]}}}",
+          "config": "{\"name\": \"Query_Load_by_Source\", \"singleVisual\": {\"visualType\": \"clusteredBarChart\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Query Load by Source'\"}}}}}]}}}",
           "filters": "[]",
-          "_field_hint": "[Total Queries] by ExecutingUser"
+          "_field_hint": "[Execution Count] by silver_identity_attribution[DataSource]"
         },
         {
           "x": 200,
@@ -456,9 +456,9 @@
           "z": 0,
           "width": 535,
           "height": 200,
-          "config": "{\"name\": \"Top_Datasets\", \"singleVisual\": {\"visualType\": \"clusteredBarChart\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Top Datasets'\"}}}}}]}}}",
+          "config": "{\"name\": \"Executions_by_Artifact\", \"singleVisual\": {\"visualType\": \"clusteredBarChart\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Executions by Artifact'\"}}}}}]}}}",
           "filters": "[]",
-          "_field_hint": "[Total Queries] by ItemName"
+          "_field_hint": "[Execution Count] by silver_identity_attribution[artifact_id]"
         },
         {
           "x": 745,
@@ -468,7 +468,7 @@
           "height": 200,
           "config": "{\"name\": \"Query_Detail\", \"singleVisual\": {\"visualType\": \"matrix\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Query Detail'\"}}}}}]}}}",
           "filters": "[]",
-          "_field_hint": "DataSource x QueryType x artifact_id"
+          "_field_hint": "silver_identity_attribution by DataSource x QueryType x artifact_id"
         }
       ]
     },
@@ -626,9 +626,9 @@
           "z": 0,
           "width": 535,
           "height": 200,
-          "config": "{\"name\": \"CPU_Trend\", \"singleVisual\": {\"visualType\": \"lineChart\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'CPU Trend'\"}}}}}]}}}",
+          "config": "{\"name\": \"CPU_by_Node\", \"singleVisual\": {\"visualType\": \"clusteredBarChart\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'CPU by Node'\"}}}}}]}}}",
           "filters": "[]",
-          "_field_hint": "[Avg Gateway CPU %] by Date"
+          "_field_hint": "[Avg Gateway CPU %] by GatewayObjectId"
         },
         {
           "x": 745,
@@ -636,9 +636,9 @@
           "z": 0,
           "width": 535,
           "height": 200,
-          "config": "{\"name\": \"Spool_Free_Trend\", \"singleVisual\": {\"visualType\": \"lineChart\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Spool Free Trend'\"}}}}}]}}}",
+          "config": "{\"name\": \"Spool_Free_by_Node\", \"singleVisual\": {\"visualType\": \"clusteredBarChart\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Spool Free by Node'\"}}}}}]}}}",
           "filters": "[]",
-          "_field_hint": "[Spool Free Space %] by Date"
+          "_field_hint": "[Spool Free Space %] by GatewayObjectId"
         },
         {
           "x": 200,
@@ -676,9 +676,9 @@
           "z": 0,
           "width": 170,
           "height": 80,
-          "config": "{\"name\": \"Runaway_Containers\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Runaway Containers'\"}}}}}]}}}",
+          "config": "{\"name\": \"Runaway_Groups\", \"singleVisual\": {\"visualType\": \"card\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Runaway Groups'\"}}}}}]}}}",
           "filters": "[]",
-          "_field_hint": "[Runaway Mashup Containers]"
+          "_field_hint": "[Runaway Mashup Groups]"
         },
         {
           "x": 556,
@@ -696,9 +696,9 @@
           "z": 0,
           "width": 535,
           "height": 200,
-          "config": "{\"name\": \"Working_Set_Trend\", \"singleVisual\": {\"visualType\": \"lineChart\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Working Set Trend'\"}}}}}]}}}",
+          "config": "{\"name\": \"Working_Set_by_Host\", \"singleVisual\": {\"visualType\": \"clusteredBarChart\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Working Set by Host'\"}}}}}]}}}",
           "filters": "[]",
-          "_field_hint": "[Peak Mashup Working Set (MB)] by Date"
+          "_field_hint": "[Peak Mashup Working Set (MB)] by HostName"
         },
         {
           "x": 745,
@@ -756,9 +756,9 @@
           "z": 0,
           "width": 535,
           "height": 200,
-          "config": "{\"name\": \"Utilization_Trend\", \"singleVisual\": {\"visualType\": \"lineChart\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Utilization Trend'\"}}}}}]}}}",
+          "config": "{\"name\": \"Utilization_by_Node\", \"singleVisual\": {\"visualType\": \"clusteredBarChart\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Utilization by Node'\"}}}}}]}}}",
           "filters": "[]",
-          "_field_hint": "[Network Utilization %] by Date"
+          "_field_hint": "[Network Utilization %] by GatewayObjectId"
         },
         {
           "x": 745,
@@ -766,9 +766,9 @@
           "z": 0,
           "width": 535,
           "height": 200,
-          "config": "{\"name\": \"Latency_Trend\", \"singleVisual\": {\"visualType\": \"lineChart\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Latency Trend'\"}}}}}]}}}",
+          "config": "{\"name\": \"Latency_by_Node\", \"singleVisual\": {\"visualType\": \"clusteredBarChart\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Latency by Node'\"}}}}}]}}}",
           "filters": "[]",
-          "_field_hint": "[Network Latency P95 (ms)] by Date"
+          "_field_hint": "[Network Latency P95 (ms)] by GatewayObjectId"
         },
         {
           "x": 200,
@@ -818,7 +818,7 @@
           "height": 200,
           "config": "{\"name\": \"Datasource_Status\", \"singleVisual\": {\"visualType\": \"matrix\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Datasource Status'\"}}}}}]}}}",
           "filters": "[]",
-          "_field_hint": "gold_gateway_datasources by name/type/status/last-updated"
+          "_field_hint": "gold_gateway_datasources by name/type/status/StatusSource/CollectedAtUTC"
         },
         {
           "x": 745,
@@ -938,7 +938,7 @@
           "height": 80,
           "config": "{\"name\": \"Attribution_methodology\", \"singleVisual\": {\"visualType\": \"textbox\", \"drillFilterOtherVisuals\": true, \"vcObjects\": {\"title\": [{\"properties\": {\"text\": {\"expr\": {\"Literal\": {\"Value\": \"'Attribution methodology'\"}}}}}]}}}",
           "filters": "[]",
-          "_field_hint": "RequestId == XmlaRequestId; best-effort disclaimer"
+          "_field_hint": "EvaluationContext attribution is best effort. Live identity matching is separate."
         }
       ]
     }

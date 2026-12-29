@@ -9,21 +9,51 @@ relationship rel2
 	crossFilteringBehavior: oneDirection
 
 relationship rel3
-	fromColumn: gold_query_performance.hour_utc
-	toColumn: Date.Date
+	fromColumn: gold_query_performance.GatewayObjectId
+	toColumn: gold_dim_gateway.GatewayObjectId
 	crossFilteringBehavior: oneDirection
 
 relationship rel4
-	fromColumn: gold_activities.ActivityDate
-	toColumn: Date.Date
+	fromColumn: silver_identity_attribution.GatewayObjectId
+	toColumn: gold_dim_gateway.GatewayObjectId
 	crossFilteringBehavior: oneDirection
 
 relationship rel5
-	fromColumn: gold_refreshables.RefreshDate
-	toColumn: Date.Date
+	fromColumn: silver_triage.GatewayObjectId
+	toColumn: gold_dim_gateway.GatewayObjectId
 	crossFilteringBehavior: oneDirection
 
 relationship rel6
+	fromColumn: silver_triage._partition_date
+	toColumn: Date.Date
+	crossFilteringBehavior: oneDirection
+
+relationship rel7
+	fromColumn: gold_cluster_load._partition_date
+	toColumn: Date.Date
+	crossFilteringBehavior: oneDirection
+
+relationship rel8
+	fromColumn: gold_query_performance._partition_date
+	toColumn: Date.Date
+	crossFilteringBehavior: oneDirection
+
+relationship rel9
+	fromColumn: silver_identity_attribution._partition_date
+	toColumn: Date.Date
+	crossFilteringBehavior: oneDirection
+
+relationship rel10
+	fromColumn: gold_activities._partition_date
+	toColumn: Date.Date
+	crossFilteringBehavior: oneDirection
+
+relationship rel11
+	fromColumn: gold_refreshables._partition_date
+	toColumn: Date.Date
+	crossFilteringBehavior: oneDirection
+
+relationship rel12
 	fromColumn: gold_capacities._partition_date
 	toColumn: Date.Date
 	crossFilteringBehavior: oneDirection

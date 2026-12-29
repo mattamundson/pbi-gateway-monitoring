@@ -1,4 +1,9 @@
 table gold_cluster_load
+	column '_partition_date'
+		dataType: dateTime
+		sourceColumn: _partition_date
+		summarizeBy: none
+
 	column 'GatewayClusterName'
 		dataType: string
 		sourceColumn: GatewayClusterName

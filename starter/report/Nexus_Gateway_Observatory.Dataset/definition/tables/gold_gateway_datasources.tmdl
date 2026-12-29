@@ -14,6 +14,11 @@ table gold_gateway_datasources
 		sourceColumn: DatasourceType
 		summarizeBy: none
 
+	column 'GatewayClusterId'
+		dataType: string
+		sourceColumn: GatewayClusterId
+		summarizeBy: none
+
 	column 'GatewayClusterName'
 		dataType: string
 		sourceColumn: GatewayClusterName
@@ -24,9 +29,14 @@ table gold_gateway_datasources
 		sourceColumn: Status
 		summarizeBy: none
 
-	column 'LastUpdated'
+	column 'StatusSource'
+		dataType: string
+		sourceColumn: StatusSource
+		summarizeBy: none
+
+	column 'CollectedAtUTC'
 		dataType: dateTime
-		sourceColumn: LastUpdated
+		sourceColumn: CollectedAtUTC
 		summarizeBy: none
 
 	partition gold_gateway_datasources = entity

@@ -82,6 +82,8 @@ class TenantDeltaChain(unittest.TestCase):
                 self.assertEqual(spark.table("gold_refreshables").count(), 6)
                 self.assertEqual(dict(spark.table("gold_activities").dtypes)["ActivityDate"], "timestamp")
                 self.assertEqual(dict(spark.table("gold_refreshables").dtypes)["RefreshDate"], "timestamp")
+                for table in ("gold_activities", "gold_refreshables"):
+                    self.assertEqual(dict(spark.table(table).dtypes)["_partition_date"], "date")
                 row = spark.table("gold_inventory").where("ItemId = 'rp-1'").collect()[0]
                 self.assertEqual((row.ItemName, row.WorkspaceId, row.CapacityId),
                                  ("Exec Dashboard", "ws-001", "cap-eastus"))
@@ -91,6 +93,8 @@ class TenantDeltaChain(unittest.TestCase):
                 ]), "gold_activities")
                 dates = spark.sql("SELECT ActivityId, CAST(ActivityDate AS STRING) FROM gold_activities")
                 self.assertEqual(dict(dates.collect()), {"missing":None, "offset":"2026-07-02 04:30:00"})
+                days = spark.sql("SELECT ActivityId, CAST(_partition_date AS STRING) FROM gold_activities")
+                self.assertEqual(dict(days.collect()), {"missing": None, "offset": "2026-07-02"})
                 # An authoritative empty extraction replaces its previous snapshot;
                 # a stale nonempty Delta table is not a correct empty result.
                 extract._write_bronze_json([], "bronze_activity_events")
