@@ -40,7 +40,7 @@ jobs:
 
       - run: python -S starter/tests/test_operations.py
       - run: python -S starter/operations/inventory.py > declared.cdx.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: declared-dependencies
           path: declared.cdx.json
@@ -234,7 +234,7 @@ jobs:
 
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: collector-pester-results
           path: collector-pester.xml
