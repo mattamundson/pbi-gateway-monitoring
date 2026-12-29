@@ -164,7 +164,7 @@ data has been migrated.
 
 ## Validation and rollout
 
-The local test environment uses Python 3.12, PySpark 3.5.10, Delta Lake 3.2.1,
+The local test environment uses Python 3.12, PySpark 3.5.10, Delta Lake 3.3.3,
 JDK 17, PowerShell 7.6.9, Pester 6.0.0 and PSScriptAnalyzer 1.24.0.
 For revision-specific evidence, review the pull request and the
 [workflow results](https://github.com/mattamundson/pbi-gateway-monitoring/actions).
