@@ -68,6 +68,32 @@ class LocalSink:
         atomic_write(self.root / name, data)
 
 
+class BlobSink:
+    """Injected Azure Blob container for an approved workspace, never used by the local CLI."""
+
+    def __init__(self, container, lakehouse_id):
+        from uuid import UUID
+        self.container = container
+        self.prefix = f"{UUID(lakehouse_id)}/Files/bronze_landing/"
+
+    def inspect(self, name):
+        try:
+            download = self.container.get_blob_client(self.prefix + name).download_blob()
+            digest = hashlib.sha256()
+            size = 0
+            for chunk in download.chunks():
+                digest.update(chunk)
+                size += len(chunk)
+            return {"bytes": size, "sha256": digest.hexdigest()}
+        except Exception as exc:
+            if getattr(exc, "status_code", None) == 404:
+                return None
+            raise
+
+    def publish(self, name, data):
+        self.container.get_blob_client(self.prefix + name).upload_blob(data, overwrite=False)
+
+
 def transfer(sink, name, data, expected, sleep):
     for attempt in range(4):
         try:
@@ -80,12 +106,14 @@ def transfer(sink, name, data, expected, sleep):
             if expected != seen_after:
                 raise ValueError("immutable destination mismatch")
             return "skipped" if seen else "published"
+        except ValueError:
+            raise
         except (TimeoutError, ConnectionError, FileExistsError):
             if attempt == 3:
                 raise
-        except OSError as exc:
-            if getattr(exc, "status_code", None) not in (429, 503) or attempt == 3:
-                raise
+        except Exception as exc:
+            if getattr(exc, "status_code", None) not in (409, 412, 429, 503) or attempt == 3:
+                raise OSError("remote operation failed") from exc
         sleep(2 ** attempt)
 
 
@@ -96,6 +124,8 @@ def drain(source, sink, node, *, now=time.time, sleep=time.sleep):
     state = source / "upload-state.json"
     if state.is_symlink():
         raise ValueError("linked state")
+    if not source.is_dir():
+        raise ValueError("missing source")
     manifest = json.loads(state.read_text()) if state.exists() else {}
     counts = dict(published=0, skipped=0, held=0, rejected=0)
     for path in sorted(source.glob("*.json")):

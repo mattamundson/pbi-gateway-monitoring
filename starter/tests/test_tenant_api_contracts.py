@@ -125,6 +125,13 @@ class TenantApiContracts(unittest.TestCase):
         with self.assertRaises(ValueError):
             module.transform_activities([{"CreationTime":"bad timestamp"}])
 
+    def test_inventory_excludes_principals_and_expressions(self):
+        scan = {"workspaces": [{"id":"ws","name":"lab","capacityId":"cap","users":["private"],
+                "datasets":[{"id":"d","name":"model","expressions":["private"], "users":["private"]}]}]}
+        result = self.m.minimize_scan(scan)
+        self.assertNotIn("private", str(result))
+        self.assertEqual(result["workspaces"][0]["datasets"], [{"id":"d","name":"model"}])
+
     def test_full_snapshot_includes_unchanged_workspaces(self):
         m = self.m
         def get(url, token, params=None):
@@ -134,6 +141,7 @@ class TenantApiContracts(unittest.TestCase):
                 return {"status": "Succeeded"}
             return {"workspaces": [{"id": i} for i in ids]}
         def post(url, token, params=None, body=None):
+            self.assertEqual(params, {})
             ids.extend(body["workspaces"])
             return {"id": "scan"}
         ids = []

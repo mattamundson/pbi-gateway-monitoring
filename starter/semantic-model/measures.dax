@@ -454,3 +454,8 @@ SWITCH (
     [Datasources In Error] > 0, "Datasource probe reported a problem",
     "No confirmed risk in observed data"
 )
+
+
+// Calendar selection, independent of whether a particular day had observations.
+[NumberDays] := COUNTROWS ( ALLSELECTED ( 'Date'[Date] ) )
+[SinceDate] := MINX ( ALLSELECTED ( 'Date'[Date] ), 'Date'[Date] )

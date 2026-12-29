@@ -142,13 +142,9 @@ def extract_scanner(token: str, modified_since: dt.datetime | None = None) -> li
         scan = _post(
             f"{PBI_ADMIN}/workspaces/getInfo",
             token,
-            params={
-                "lineage": "true",
-                "datasourceDetails": "true",
-                "datasetSchema": "true",
-                "datasetExpressions": "true",
-                "getArtifactUsers": "true",
-            },
+            # Inventory needs item IDs and names only. Do not request artifact
+            # principals, M/DAX expressions, datasource details or lineage.
+            params={},
             body={"workspaces": batch},
         )
         scan_id = scan["id"]
@@ -274,6 +270,20 @@ def minimize_activity(event):
     return row
 
 
+def minimize_scan(batch):
+    kinds = ("reports", "datasets", "dataflows", "dashboards", "notebooks",
+             "pipelines", "lakehouses", "eventhouses", "warehouses")
+    workspaces = []
+    for ws in batch["workspaces"]:
+        row = {k: ws.get(k) for k in ("id", "name", "capacityId")}
+        for kind in kinds:
+            if kind in ws:
+                row[kind] = [{"id": v.get("id"), "name": v.get("name")}
+                             for v in ws[kind] or []]
+        workspaces.append(row)
+    return {"workspaces": workspaces}
+
+
 def _write_bronze_json(records: list[dict], table: str) -> int:
     """Write raw records to bronze. Spark Delta on cluster; JSON files off-cluster."""
     provenance = {
@@ -284,6 +294,8 @@ def _write_bronze_json(records: list[dict], table: str) -> int:
     }
     if table == "bronze_activity_events":
         records = [minimize_activity(event) for event in records]
+    elif table == "bronze_scanner_result":
+        records = [minimize_scan(batch) for batch in records]
     stamped = [{**r, **provenance} for r in records]
     if _SPARK and not os.getenv("FORCE_JSON_LANDING"):
         from gateway_bronze_lib import write_registered_delta_snapshot

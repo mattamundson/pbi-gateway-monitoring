@@ -153,6 +153,31 @@ class GatewayRegressionTests(unittest.TestCase):
         self.write_table("silver_query_execution", rows, schema)
         return origin
 
+    def test_side_by_side_event_migration(self):
+        from migration_001_event_keys import project_v1, rehearse
+        record = ("node", datetime(2026, 7, 2, 10), 1)
+        old = self.spark.createDataFrame([record, record],
+            "GatewayHostName string, TimeCreated timestamp, EventId int")
+        result = rehearse(old)
+        self.assertEqual(result.schema, project_v1(result).schema)
+        self.assertEqual(result.filter("EventKey IS NULL AND EventRecordId IS NULL").count(), 2)
+        with self.assertRaises(ValueError):
+            project_v1(old.selectExpr("*", "1 AS EventKey"))
+
+    def test_pipeline_log_preserves_failure_and_success(self):
+        from gateway_bronze_lib import pipeline_run
+        path = str(self.root / "run_log")
+        with patch.dict(os.environ, {"GATEWAYMON_RUN_LOG": path}):
+            with self.assertRaisesRegex(ValueError, "fixture"):
+                with pipeline_run(self.spark, "silver", FORMAT):
+                    raise ValueError("fixture")
+            with pipeline_run(self.spark, "bronze", FORMAT):
+                pass
+        rows = self.spark.read.format(FORMAT).load(path).collect()
+        self.assertCountEqual([r.status for r in rows], ["running","running","success","failed"])
+        self.assertEqual(len({r.run_id for r in rows}), 2)
+        self.assertTrue(all((r.ended_at is None) == (r.status == "running") for r in rows))
+
     def test_hundred_nodes_with_shared_cluster_labels(self):
         gold = load_notebook("03_gold_aggregate.py", "fleet_100")
         at = datetime(2026, 7, 2, 10)
@@ -352,6 +377,10 @@ class GatewayRegressionTests(unittest.TestCase):
         self.assertEqual(self.read_table("bronze_network_metrics").count(), 1)
         rows = self.read_table("bronze_network_metrics").collect()
         self.assertEqual(rows[0].GatewayHostName, "host")
+        payload["NicTypo"] = payload.pop("NicMetrics")
+        (landing / "network_metrics_bad.json").write_text(json.dumps(payload))
+        with self.assertRaisesRegex(ValueError, "network_metrics"):
+            bronze.ingest_network_metrics()
         self.assertTrue(rows[0]._landing_file_id)
 
     def test_event_recovery_replays_same_file_and_preserves_record_identity(self):

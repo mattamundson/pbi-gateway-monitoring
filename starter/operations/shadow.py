@@ -183,6 +183,8 @@ def main():
     commands = parser.add_subparsers(dest="mode", required=True)
     commands.add_parser("simulate")
     commands.add_parser("pending")
+    ingest = commands.add_parser("replay")
+    ingest.add_argument("file", type=Path)
     incident = commands.add_parser("incident")
     incident.add_argument("id")
     incident.add_argument("rule", choices=RULES)
@@ -203,7 +205,13 @@ def main():
         parser.error("specify --db for a persistent local ledger")
     db = connect(args.db)
     if args.mode == "simulate":
-        print(json.dumps(simulate(db), indent=2))
+        from controls import run_layer
+        from uuid import uuid4
+        result = run_layer(db, str(uuid4()), "simulation", CASES, lambda _: simulate(db))
+        print(json.dumps(result, indent=2))
+    elif args.mode == "replay":
+        batch = json.loads(args.file.read_text())
+        print(json.dumps(replay(db, batch["rule"], batch["entity"], batch["samples"], batch["cadence"])))
     elif args.mode == "pending":
         for row in db.execute("SELECT * FROM gold_alert_log WHERE verdict='pending'"):
             print(json.dumps(dict(row)))

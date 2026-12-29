@@ -60,6 +60,26 @@ class Handoff(unittest.TestCase):
         self.assertEqual(sum(self.run_drain(node=n)["rejected"] for n in ("a", "b")), 1)
         self.assertEqual(len(list(self.sink.root.iterdir())), 16)
 
+    def test_remote_adapter_requires_create_only_and_verifies_chunks(self):
+        from unittest.mock import Mock
+        container = Mock()
+        sink = stage.BlobSink(container, "11111111-1111-4111-8111-111111111111")
+        blob = container.get_blob_client.return_value
+        missing = OSError()
+        missing.status_code = 404
+        body = Mock()
+        body.chunks.return_value = [b"ab", b"cd"]
+        blob.download_blob.side_effect = [missing, body]
+        self.assertEqual(stage.transfer(sink, "test.json", b"abcd", stage.identity(b"abcd"), self.fail), "published")
+        blob.upload_blob.assert_called_once_with(b"abcd", overwrite=False)
+        self.assertTrue(container.get_blob_client.call_args.args[0].endswith("/Files/bronze_landing/test.json"))
+        failure = OSError()
+        failure.status_code = 403
+        blob.download_blob.side_effect = failure
+        with self.assertRaises(OSError):
+            stage.transfer(sink, "test.json", b"abcd", stage.identity(b"abcd"), self.fail)
+        self.assertEqual(blob.upload_blob.call_count, 1)
+
     def test_lost_ack_and_transient_failures(self):
         self.put("gateway_logs", [self.payload])
         publish = self.sink.publish
@@ -160,6 +180,17 @@ class Shadow(unittest.TestCase):
         self.assertIsNone(sh.classify([], {}, {})["query_match_rate"])
         baseline = list(sh.calibrate(("a", "cpu", i) for i in range(1,101)))
         self.assertEqual([baseline[0][k] for k in ("p1","p50","p90","p99")], [1,50,90,99])
+
+    def test_separate_watchdog_treats_absent_layer_as_stale(self):
+        import subprocess
+        with TemporaryDirectory() as root:
+            ledger = str(Path(root)/"gateway-ops.sqlite")
+            def run(*args):
+                return subprocess.run([sys.executable, "-S", *map(str, args)], capture_output=True, text=True)
+            job = run(ROOT/"operations/shadow.py", "--db", ledger, "simulate")
+            self.assertEqual(job.returncode, 0, job.stderr)
+            self.assertEqual(run(ROOT/"operations/watchdog.py", ledger, "simulation").returncode, 0)
+            self.assertEqual(run(ROOT/"operations/watchdog.py", ledger, "absent").returncode, 2)
 
     def test_monitor_failure_and_slo(self):
         c.run_layer(self.db, "1", "silver", [1], list, lambda: 10)

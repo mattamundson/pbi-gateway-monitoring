@@ -21,7 +21,7 @@ building **our own branded version** that spans **gateway depth + tenant breadth
 - **Layout language:** left **status rail** (dark) carrying the page's headline KPI + the "job to be done" question (our take on FUAM's question rail, but data-driven, not decorative). 1280×720 canvas.
 - **Every attribution visual carries the disclaimer chip:** "Best-effort. Not reliable for Paginated Reports, Dataflow Gen1, or DirectQuery."
 
-## Page inventory — 12 pages (vs 4 today, 7 in pbigtwmonitor)
+## Original 12-page design
 
 ### GROUP A — Executive & tenant (NEW breadth, FUAM-inspired)
 1. **Executive Cockpit** — one-screen health: fleet status donut, tenant KPI grid (nodes, clusters, capacities, workspaces, active items, refresh success %, gateway error %, attribution coverage %), 7-day sparklines, top-3 open risks. *Job: "Is anything on fire right now?"*
@@ -41,6 +41,10 @@ building **our own branded version** that spans **gateway depth + tenant breadth
 11. **Refresh Analytics** *(NEW — tenant breadth)* — refresh success/fail by dataset & workspace, duration distribution, failure reasons, gateway-attributed vs service-only refreshes.
 12. **About / Data Lineage & Honesty** — data-source map (which collector → which bronze/silver/gold table → which page), `[Unverified]`/`[Verified]` status legend, attribution methodology, refresh cadence. *Trust surface — nothing in either reference repo does this.*
 
+## Additional investigation pages
+
+The generator also defines Logs Explorer, Mashups Logs, Requests, Counters Deep-Dive, Gateway Profile, Alerting State, Trends and Attribution Gaps. The log pages expose summaries. Alerting State shows conditions only. Trends uses the selected dates, including days without observations. Attribution Gaps describes execution evidence and reserves the workspace pilot comparison until measured data is available. All 20 pages require Desktop binding and human review.
+
 ## New DAX measures required (added to `measures.dax`, "SECTION 11+")
 
 Tenant-breadth (new tables `gold_capacities`, `gold_activities`, `gold_inventory`, `gold_refreshables`):
@@ -50,7 +54,7 @@ Tenant-breadth (new tables `gold_capacities`, `gold_activities`, `gold_inventory
 - `CU Consumption (period)`, `CU MoM %` *(only if Capacity Metrics data is bridged — flagged [Unverified], see headwinds)*
 
 Cross-cutting:
-- `Match Rate %` (mirror of `04_identity_match_rate.kql` at model level), `Attribution Coverage %`
+- `Match Rate %` (execution evidence only), `Attribution Coverage %`
 - `Open Risk Count` (offline nodes + critical spool + saturated network + failing datasources), `Top Risk (text)`
 
 ## Data model additions (TMDL)

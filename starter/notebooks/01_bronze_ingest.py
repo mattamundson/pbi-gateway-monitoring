@@ -104,7 +104,7 @@ from pyspark.sql.types import (
     ArrayType,
 )
 from delta.tables import DeltaTable
-from gateway_bronze_lib import validate_envelope, read_table_strict, parse_envelope_csv, _cast_value, type_mashup_processes
+from gateway_bronze_lib import ENVELOPES, validate_envelope, read_table_strict, parse_envelope_csv, _cast_value, type_mashup_processes
 import json
 import csv
 import io
@@ -236,7 +236,21 @@ def _read_staged_json(pattern, multiline=True, schema=None):
     reader = spark.read.option("multiLine", multiline).option("mode", "FAILFAST")
     if schema is not None:
         reader = reader.schema(schema)
-    return _with_file_provenance(reader.json([p for p, _ in files]), files)
+    frame = _with_file_provenance(reader.json([p for p, _ in files]), files)
+    kind = pattern.rsplit("/", 1)[-1].split("_*")[0]
+    if kind != "gateway_logs":
+        # A typed Spark read turns absent fields into nulls. Reject them before explode.
+        bad = F.expr("try_cast(CollectedAtUtc as timestamp)").isNull()
+        for field in ENVELOPES[kind]:
+            if field != "DiskInfo":  # A failed disk probe can explicitly report null.
+                bad = bad | F.col(field).isNull()
+        if not frame.where(bad).isEmpty():
+            raise ValueError(f"Invalid {kind} envelope")
+        if kind == "disk_spool":
+            raw = spark.read.option("wholetext", True).text([p for p, _ in files])
+            if not raw.where("NOT coalesce(array_contains(json_object_keys(value), 'DiskInfo'), false)").isEmpty():
+                raise ValueError("Missing DiskInfo")
+    return frame
 
 
 def ingest_gateway_logs_via_lib():
@@ -745,6 +759,8 @@ def _inventory_envelopes():
         envelopes = envelopes.withColumn(field, F.from_json(as_array, f"array<struct<{ddl}>>", {"mode": "FAILFAST"}))
         if not envelopes.where(value.isNotNull() & F.col(field).isNull()).isEmpty():
             raise ValueError(f"Invalid inventory envelope: {field} must be an object or array")
+    if not envelopes.where(F.col("CollectedAtUTC").isNull() | F.col("Inventory").isNull()).isEmpty():
+        raise ValueError("Missing inventory or collection timestamp")
     return envelopes.drop("value")
 
 
@@ -968,18 +984,20 @@ def ingest_fpm_bridge():
 # Auto-runs in a Fabric notebook (where __name__ is not "__main__"). Set
 # GATEWAYMON_AUTORUN=0 to suppress the auto-run when importing this module (tests).
 if __name__ == "__main__" or os.environ.get("GATEWAYMON_AUTORUN", "1") != "0":
-    print(
-        f"=== 01_bronze_ingest.py starting at {datetime.now(timezone.utc).isoformat()} ==="
-    )
-    ingest_collector_health()
-    ingest_gateway_logs()
-    ingest_network_metrics()
-    ingest_event_log()
-    ingest_disk_spool()
-    ingest_gateway_inventory()
-    ingest_gateway_datasources()
-    ingest_refresh_history()
-    ingest_mashup_processes()
-    if USE_FPM_BRIDGE:
-        ingest_fpm_bridge()
-    print("=== 01_bronze_ingest.py complete ===")
+    from gateway_bronze_lib import pipeline_run
+    with pipeline_run(spark, "bronze", _TABLE_FORMAT):
+        print(
+            f"=== 01_bronze_ingest.py starting at {datetime.now(timezone.utc).isoformat()} ==="
+        )
+        ingest_collector_health()
+        ingest_gateway_logs()
+        ingest_network_metrics()
+        ingest_event_log()
+        ingest_disk_spool()
+        ingest_gateway_inventory()
+        ingest_gateway_datasources()
+        ingest_refresh_history()
+        ingest_mashup_processes()
+        if USE_FPM_BRIDGE:
+            ingest_fpm_bridge()
+        print("=== 01_bronze_ingest.py complete ===")

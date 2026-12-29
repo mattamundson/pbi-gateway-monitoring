@@ -178,8 +178,7 @@ def _cast_present(v):
 
 def _parses_long(v):
     try:
-        int(str(v).strip())
-        return True
+        return -(2**63) <= int(str(v).strip()) < 2**63
     except (ValueError, TypeError):
         return False
 
@@ -535,3 +534,40 @@ def validate_envelope(kind, row):
         header = [c.strip() for c in next(reader, [])]
         if not header or len(set(header)) != len(header) or set(REQUIRED_HEADERS[report]) - set(header):
             raise ValueError(f"invalid {report} header")
+
+
+from contextlib import contextmanager
+
+
+@contextmanager
+def pipeline_run(spark, layer, fmt):
+    """Optional, append-only execution telemetry. Never include exception text."""
+    from datetime import datetime, timezone
+    import os
+    import uuid
+
+    path = os.environ.get("GATEWAYMON_RUN_LOG")
+    if not path:
+        yield
+        return
+    run_id = str(uuid.uuid4())
+    started = datetime.now(timezone.utc)
+
+    def append(status):
+        ended = None if status == "running" else datetime.now(timezone.utc)
+        row = (run_id, layer, status, started, ended)
+        frame = spark.createDataFrame([row],
+            "run_id string, layer string, status string, started_at timestamp, ended_at timestamp")
+        frame.write.format(fmt).mode("append").save(path)
+
+    append("running")
+    try:
+        yield
+    except BaseException:
+        try:
+            append("failed")
+        except Exception:
+            print("[ERROR] Could not record the failed run")
+        raise
+    else:
+        append("success")

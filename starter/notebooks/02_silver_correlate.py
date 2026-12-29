@@ -659,11 +659,13 @@ def build_silver_network_correlated():
 # this module to call build_* directly, and set GATEWAYMON_AUTORUN=0 to suppress
 # the auto-run so importing does not execute the pipeline against Fabric paths.
 if __name__ == "__main__" or os.environ.get("GATEWAYMON_AUTORUN", "1") != "0":
-    print(
-        f"=== 02_silver_correlate.py starting at {datetime.now(timezone.utc).isoformat()} ==="
-    )
-    build_silver_query_execution()
-    build_silver_triage()
-    build_silver_identity_attribution()
-    build_silver_network_correlated()
-    print("=== 02_silver_correlate.py complete ===")
+    from gateway_bronze_lib import pipeline_run
+    with pipeline_run(spark, "silver", _TABLE_FORMAT):
+        print(
+            f"=== 02_silver_correlate.py starting at {datetime.now(timezone.utc).isoformat()} ==="
+        )
+        build_silver_query_execution()
+        build_silver_triage()
+        build_silver_identity_attribution()
+        build_silver_network_correlated()
+        print("=== 02_silver_correlate.py complete ===")
