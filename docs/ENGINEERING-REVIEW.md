@@ -1,6 +1,6 @@
 # Engineering review and operational notes
 
-This is an engineering readiness record, not a certification of live Fabric deployment.
+This record describes reproducible local behavior. Live Fabric acceptance is still open.
 See [test workflow](../.github/workflows/tests.yml), [test catalog](../starter/tests/README.md),
 and [live tenant findings](../LIVE-TENANT-FINDINGS.md) for distinct evidence.
 
@@ -13,6 +13,8 @@ and [live tenant findings](../LIVE-TENANT-FINDINGS.md) for distinct evidence.
 | bronze_collector_health | One latest assessment per known host and expected collector | Distinguishes OK, DEGRADED and MISSING; rejects malformed sidecars; clock skew is visible. |
 | bronze_schema_warnings | First observation per schema signature | Header-only observations are recorded, no fabricated data rows. |
 | silver_query_execution | One execution per (RequestId, QueryTrackingId) | QueryStart attribution uses the complete key; missing attribution stays null. |
+| silver_network_correlated | One row per query execution | Match normalized, nonblank hosts. Select the nearest observation within five minutes. Choose one NIC by utilization, then bytes, bandwidth and latency. All metrics come from that NIC. |
+| gold_cluster_load | One row per cluster ID and UTC hour | Use the latest inventory membership and only nodes with observed queries. On tied counts, report the greatest node ID once. |
 | silver_triage | One row per failed execution | Same-host OS event correlation; exact reconciliation; an empty authoritative failure set clears output. |
 | gold_gateway_query_windows | GatewayObjectId × completed five-minute UTC event window | Historical replay reconciles only through cutoff; newer windows remain. |
 | gold_gateway_health | One gateway per as-of inventory observation | Latest observed status is separate from last Live observation. Future observations excluded; never-live gateway age is null. Spool metrics come from the most recent eligible host observation and carry its timestamp. |
@@ -27,21 +29,25 @@ Local SQLite checks exercise the predicate, not actual Activator transitions.
 
 ## Reproduce and investigate
 
-1. Install Python 3.12 and JDK 17. Create a clean virtual environment and install
-   the pinned local test dependencies.
-2. From the repo root: `python starter/tests/generate_synthetic_logs.py`.
-3. Run `python starter/tests/test_tenant_extract.py` for the credential-free smoke path.
-4. Run `python starter/tests/test_gateway_regressions.py` and
-   `python starter/tests/test_tenant_delta_chain.py` for real Delta behavior.
-5. Re-run the full [test workflow](../.github/workflows/tests.yml) or the equivalent
-   commands locally. The Windows Pester job is included in this branch; its exact
-   commands and dependencies are in the workflow.
-6. Consult the source contracts and raw incident/health data; distinguish missing
-   input from a present zero-record result. Do not silently skip read failures.
-7. On partial staged-file batch failure, retry the same immutable files. Previously
-   committed Delta file versions are not appended again by the retry.
-8. On failed scanner/pagination, retain prior Gold and investigate extraction.
-   Do not publish a partial inventory as a complete current snapshot.
+Run `python scripts/run_local_checks.py` from the repository root for the
+credential-free path. Follow the [test setup](../starter/tests/README.md)
+for Spark, Delta, Linux PowerShell and native Windows checks.
+
+| Scenario | Safe response |
+| --- | --- |
+| Partial file batch | Retry the same staged paths and bytes. Delta skips committed versions. The checkpoint lookup returns only matches for the staged file IDs to the driver. It can still scan the target. |
+| Malformed query fields | Inspect `_cast_errors`. Invalid numeric, timestamp and boolean values become flagged nulls. Missing query keys, missing end times and conflicting latest executions block the Silver rewrite. |
+| Completed service refresh near a failed query | Keep the matching context. Only a failed status sets the service failure flag. Host and time proximity alone do not establish cause. |
+| Historical replay | Use complete retained Silver history through the cutoff. The health snapshot excludes later NIC observations and does not search for an alternative when the chosen sample falls after the cutoff. |
+| Gateway version conflict | Preserve the previous dimension. Reconcile tied states and changes at or before the current version start before retrying. |
+| Incomplete tenant response | Retain the previous snapshot for that table. Resolve paging, duplicate IDs, conflicting observations or capacity API errors before retrying. A complete, explicitly empty result can clear a snapshot. |
+| Enabled feed blocked | Confirm the same feature flags reach preflight and extraction. The deploy notebook enables all three by default. Set `EXTRACT_RESPECT_CONFIG_FLAGS=1` to honor the configured subset. |
+
+The nested `tenantExtract.activityLookbackDays` setting takes precedence
+over the legacy top-level value. Zero includes today. A negative or fractional
+value fails before any feed writes. Timestamps without an offset are treated
+as UTC. Missing or inverted refresh intervals have null duration. An observed
+zero-second duration remains zero.
 
 ## Decisions and limitations
 
@@ -69,8 +75,7 @@ Local SQLite checks exercise the predicate, not actual Activator transitions.
 - Silver time-window matches are diagnostic hypotheses, not proven causality.
 - Registered Delta snapshot updates are atomic per table, not a transaction across
   all tables; orchestrate Gold only after successful complete extraction.
-- PR #12 collector scripts and test suites are integrated against the current
-  Bronze/CIs, including PR #11's common changes. The earlier global watermark
+- The earlier global watermark
   could miss equal-timestamp and late-discovered files. The collector now scans
   from a fixed initial floor and persists completed (host, path, SHA-256 of
   source bytes) identifiers; moved outputs are not staged again. This is
@@ -129,132 +134,27 @@ Local SQLite checks exercise the predicate, not actual Activator transitions.
   The shared Windows runner performs actual module imports, native command
   discovery and read-only event-log metadata/filesystem probes before Pester;
   actual gateway service/account path testing is separate.
-- PR #11's two machine/tenant registration scripts were not adopted: they require
-  live account/host operations and contain environment-specific assumptions.
-  Retain the original feature branch; the existing pilot guide and live runbook
-  remain the separately authorized deployment path. No gateway registration or
-  service configuration was performed.
-- PRs #7 and #10 are reconciled in the committed roadmap ledger and generated
-  checklist, preserving all 50 task IDs. The historical private-ledger renderer
-  and unverified completion claims were replaced; original PRs remain accessible.
 - Live API rate limits, Direct Lake rendering, Activator delivery, OneLake writes,
   and FPM/Capacity Metrics live modes are not established by local tests.
 
-## Verified local execution (2026-12-27)
+## Validation and rollout
 
-Python 3.12, PySpark 3.5.10, Delta Lake 3.2.1 and JDK 17. The following
-local suites exited successfully after the remediation:
+The local test environment uses Python 3.12, PySpark 3.5.10, Delta Lake 3.2.1,
+JDK 17, PowerShell 7.6.9, Pester 6.0.0 and PSScriptAnalyzer 1.24.0.
+For revision-specific evidence, review the pull request and the
+[workflow results](https://github.com/mattamundson/pbi-gateway-monitoring/actions).
 
-| Suite | Result |
-|---|---|
-| Original Spark parser, medallion smoke, tenant Spark, medallion integration, and pipeline simulation | 5/5 scripts |
-| Gateway regressions (actual Delta tables) | 12/12 |
-| Gateway regressions (local Parquet) | 12/12 |
-| Registered-Delta tenant/capacity tests | 2/2 |
-| Tenant API boundary regressions | 6/6 |
-| Gateway offline-rule predicate | 1/1 |
-| Spark-free workflow commands including the mock tenant orchestrator and prerequisite failure checks | All 15 runnable steps |
+- [ ] Confirm all required hosted tests and lint pass on the reviewed revision.
+- [ ] Verify the pinned vendor imports and command parameter sets on native
+  Windows. Inspect the Pester XML for missing or skipped suites.
+- [ ] Before any migration, back up checkpoints and snapshot the source and
+  destination. Rehearse schema changes, replay, reconciliation and rollback
+  on an isolated copy. Compare keys and row counts, including duplicates.
+- [ ] Confirm the actual service account can read the expected channels,
+  observe late arrivals and recover across restarts and log rotation.
+- [ ] Test the live tenant API schemas, Direct Lake bindings and alert delivery
+  in an approved pilot. Measure throughput, late-arrival distribution and
+  source retention before scaling.
 
-This is local evidence with synthetic and mocked inputs. Spark emitted runtime
-warnings; no live tenant operations or Windows collector test executions occurred.
-Hosted CI is an independent gate.
-
-## Local collector reconciliation (2026-12-28)
-
-| Suite | Result / scope |
-|---|---|
-| Gateway regressions including inventory and collector-health contracts | 17/17 Delta; 17/17 Parquet; final empty Mashup input regression separately rerun successfully in both formats |
-| Pester 6.0.0 with PowerShell 7.6.9 on Linux: gateway logs, gateway version, mashup | 27/27 |
-| Pester on Linux: event log, network, refresh history and inventory, fail-closed mock command signatures | 38/38 (not real Windows/vendor cmdlets) |
-| Pester disk-spool on Linux, synthetic drive and mocked CIM | 22/22; former host-dependent skip replaced with deterministic test |
-| All local Pester lanes | 87 passed, 0 failed, 0 skipped (mocked; not full Windows) |
-| PowerShell parser | 28 scripts, zero parse errors |
-| PSScriptAnalyzer 1.24.0 | Zero error-severity findings; 51 total warning/information findings (49 warnings, 2 informational) in script scope |
-| Roadmap renderer | Sync check and 2 regression tests passed |
-| Original Spark integration scripts (preceding local collector reconciliation) | 5/5 scripts passed |
-| Registered-Delta tenant/capacity tests | 2/2 |
-| Spark-free workflow including mock tenant orchestration | 16/16 runnable steps passed |
-| Retired provisioning entry points and omitted tenant-doctor input | Four fail-closed checks; no external commands reached |
-
-None of this is evidence that Windows-specific drive/CIM or live tenant systems
-were exercised. Full hosted CI remains mandatory before merge. The [portable scripts](../starter/tests/portable/) reproduce the local lanes.
-
-
-## Delayed-event and dependency follow-up (2026-12-28)
-
-- New event collector regressions reproduced missed late records, missing stable
-  identities, lack of pending-publication recovery, unsafe legacy migration and
-  stale-journal rollback before the changes. The final portable lane passed
-  45/45 tests; core and disk lanes passed 27/27 and 22/22, respectively
-  (94 total, no skipped or failed tests). Wrong vendor versions are rejected
-  before authentication in both collector suites.
-- Full gateway regressions passed 18/18 with actual Delta and 18/18 with Parquet
-  (including legacy event columns, long RecordId, and identical staged-file
-  recovery). All 16 Spark-free workflow commands passed. PowerShell parsed
-  30 scripts with zero syntax errors; CI-scope static analysis had zero errors
-  (10 warnings and 39 informational findings). These are local results only.
-- Package publication and dependency metadata: [DataGateway 3000.318.6](https://www.powershellgallery.com/packages/DataGateway/3000.318.6)
-  and [MicrosoftPowerBIMgmt 1.3.84](https://www.powershellgallery.com/packages/MicrosoftPowerBIMgmt/1.3.84).
-  Runtime imports and the Windows test runner use one lock, including the
-  published dependency families. Actual Windows vendor compatibility remains
-  unverified. Native Windows validation can be run without GitHub Actions
-  using the documented workstation command; no Windows execution host was
-  available during this follow-up. No tenant API or paid service was called.
-
-## Graduation gates
-
-- [x] Local regression and integration suites verified.
-- [ ] Hosted test and lint runs pass on exact reviewed commit (no bypass).
-- [x] Collector source/test reconciliation and local transferable Pester logic verified.
-- [ ] Full Windows Pester suite and actual Windows runner verified.
-- [x] Documentation proposal reconciliation into committed roadmap ledger.
-- [x] Raw session transcript removal approved; remove the tracked file from this
-  PR's tree and ignore future files under `docs/session-logs/raw/`. Historical
-  Git objects remain intact.
-- [x] Current-tree text scan of all 165 intended files for high-confidence secret signatures; omit
-  environment-specific subscription/app/tenant identifiers and workstation
-  locations from reusable deployment helpers and public summaries. No matches
-  to the limited signature set; not a comprehensive secret clearance.
-- [x] Retire three legacy credential/registration bootstrap entry points that
-  could manipulate credentials or permissions or transmit a secret via process
-  arguments. Keep filenames as fail-closed shims and earlier code in Git history.
-  The tenant doctor requires explicit operator parameters and same-tenant CLI
-  context before credential lookup; no live identity operations were executed.
-- [ ] Review historical transcript provenance and rotate credentials if any
-  exposure is confirmed; do not publish credential values.
-- [ ] Live pilot and deployment acceptance (separate approval; no paid workloads
-  invoked by the local review).
-- [ ] Review remaining scalability and migration risks against actual source contracts.
-
-Keep the PR open until required tests have actually passed. The historical
-documentation remains research context; rely on code and reproducible test outputs
-for implementation claims.
-
-## Independent reviewer questions
-
-Use these to trace the implementation; the code and tests, not an answer
-script, are the evidence.
-
-1. What is the grain of QueryExecution and why is RequestId alone insufficient?
-   Trace the composite key through Silver and the regression fixture.
-2. How are duplicate source-file replays differentiated from legitimate
-   identical records within a file?
-3. What happens if processing stops between two staged-file commits?
-4. How does a gateway log schema change with zero records become observable?
-5. Which fields are typed at the Bronze boundary, and how are cast errors
-   exposed without inventing values?
-6. Why is a header/name-based parser safer than positional CSV binding?
-7. How does a late query correct a completed five-minute window without
-   deleting a future interval during a historical replay?
-8. How do exact, time-window, and host-scoped correlations differ in confidence?
-9. What evidence proves triage is neither multiplying nor losing failed queries?
-10. How does a healthy successor snapshot clear obsolete failure rows?
-11. How are latest status, last Live heartbeat, missing observations, and
-    future observations treated differently?
-12. Why is an incremental modified-workspace subset unsafe with full replacement?
-13. What prevents a partial or failed API scan from being published as a full
-    tenant snapshot? What cross-table consistency remains unguaranteed?
-14. What distinguishes an authoritative empty Bronze snapshot from an absent or
-    disabled feed, and why does that matter to Gold?
-15. Which properties have been exercised in real local Delta, and which still
-    require Windows, a Fabric tenant, or hosted CI evidence?
+The [roadmap](TASKLIST.md) tracks longer-term development separately.
+See the [runbook](gateway-monitoring-runbook.md) for operational procedures.

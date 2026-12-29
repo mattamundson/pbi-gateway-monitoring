@@ -99,7 +99,7 @@ verified against official PowerShell Gallery package listings. Run without
 `-InstallDependencies` if those exact modules are already available in a clean
 session. The isolated dependency directory can be cleaned after exit.
 
-The runner checks actual loaded versions and command discovery, reads native
+The runner checks actual loaded versions and compatible parameter sets, reads native
 Application/System log metadata and filesystem drive presence, then runs all
 eight Pester suites and emits XML. Vendor API calls and service/counter reads
 inside the suites are mocked, so no sign-in, gateway registration, live
@@ -110,12 +110,9 @@ live gateway permissions and behavior remain a separate acceptance requirement.
 
 Local Linux PowerShell can validate transferable logic and parse every script,
 but cannot prove Windows drive, CIM, performance-counter or service behavior.
-An isolated audit ran gateway-log, gateway-version and mashup Pester tests
-(27 passes); four more suites used fail-closed stand-ins for unavailable command
-names (38 passes). The disk-spool suite passed 22 tests with a synthetic drive
-qualifier and mocked CIM; all eight suites had 87 passes, zero failures/skips
-in these local lanes. That is not a substitute for the hosted Windows job or a
-real Windows gateway pilot.
+The three portable runs cover eight suites. Core collectors use temporary files,
+the disk suite uses a synthetic drive and CIM mocks, and the remaining tests
+use fail-closed substitutes for Windows commands.
 
 To reproduce the local lanes with PowerShell 7.6.9 and Pester 6.0.0 installed,
 run these from the repository root in separate Linux PowerShell processes:
@@ -132,31 +129,37 @@ live gateway, send network probes, or authenticate. These are supplemental lanes
 not replacements for the Windows job.
 
 
-## Run
+## Run from the repository root
 
-```bash
-# generate correlated sim data
-python simulate_tenant.py sim_out/
+Use a clean Python 3.12 virtual environment. The default command runs the
+synthetic parser, schema and alert checks, API contract tests, preflight,
+JSON chain and mock deployment notebook. It uses Python's `-S` option to
+exclude site packages. Run in a disposable checkout because fixture
+generation replaces synthetic files under `starter/tests/synthetic_out/`.
 
-# Tier 1 — portable (no Spark needed)
-python test_parser.py
-
-# Tier 2 — PySpark (needs pyspark + Java 11/17; NOT Java 21+/25 with Spark 3.5)
-export JAVA_HOME=/path/to/jdk-17
-python test_parser_spark.py
-
-# Tier 2.5 — real build_silver_*/build_gold_* integration (deterministic, no tenant)
-export JAVA_HOME=/path/to/jdk-17
-python test_medallion_spark.py
-
-# Tier 3 — Simulator + Join Proof [Simulated]
-export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
-export TMPDIR=/dev/shm/spark_tmp   # or any writable tmpdir
-mkdir -p $TMPDIR
-python validate_pipeline_sim.py
+```sh
+python scripts/run_local_checks.py
 ```
 
-## Verified results (this repo, Spark 3.5.1 + JDK 17)
+Use JDK 17 and the pinned dependencies for Spark. Delta needs access to the
+Maven artifacts on first use or an already populated artifact cache.
+
+```sh
+python -m pip install -r requirements-dev.txt
+python scripts/run_local_checks.py --spark
+```
+
+For Linux, `python scripts/run_local_checks.py --portable` adds the three
+Pester runs above and the same warning-sensitive lint command as hosted CI.
+Install PowerShell 7.4+ and Pester 6.0.0 first. The lint helper installs
+PSScriptAnalyzer 1.24.0 for the current user if that exact version is missing.
+Combine `--spark --portable` for both groups. The native Windows job and
+hosted checks are separate.
+
+## Historical simulation results (Spark 3.5.1 and JDK 17)
+
+These earlier measurements provide context for the original fixtures.
+For current behavior, use the commands above and inspect the logs for your revision.
 
 ### Tier 1 & 2 (existing)
 Both tiers **PASS**:
