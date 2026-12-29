@@ -223,7 +223,8 @@ def add_artifact_identity(df, ctx_col="EvaluationContext"):
         return df
     trimmed = F.trim(F.col(ctx_col))
     # base64 -> utf8 string (invalid base64 yields garbage, guarded by the '{' check below)
-    decoded_b64 = F.decode(F.unbase64(trimmed), "UTF-8")
+    valid = trimmed.rlike(r"^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$")
+    decoded_b64 = F.when(valid, F.decode(F.unbase64(trimmed), "UTF-8"))
     normalized = (
         F.when(trimmed.isNull() | (trimmed == ""), F.lit(None).cast(StringType()))
         .when(trimmed.startswith("{"), trimmed)  # already JSON
@@ -266,15 +267,12 @@ def parse_csv_rows(raw_csv, known_cols):
     Retained as (a) the portable test target and (b) a fallback for dialects the
     Spark reader mishandles. NOT the primary production path.
     """
-    try:
-        rows = list(csv.reader(io.StringIO(raw_csv)))
-    except csv.Error:
-        rows = [ln.split(",") for ln in raw_csv.strip().splitlines()]
-    if len(rows) < 2:
-        return []
-    headers = [h.strip().strip('"') for h in rows[0]]
+    rows = csv.reader(io.StringIO(raw_csv.lstrip("\ufeff")), strict=True)
+    headers = [h.strip() for h in next(rows, [])]
+    if len(headers) != len(set(headers)):
+        raise ValueError("Duplicate CSV header")
     out = []
-    for values in rows[1:]:
+    for values in rows:
         if not values or (len(values) == 1 and not values[0].strip()):
             continue
         rec, extra = {}, {}
@@ -291,13 +289,59 @@ def parse_csv_rows(raw_csv, known_cols):
     return out
 
 
+def _cast_value(val, col_type):
+    """Return (value, valid). Preserve 64-bit IDs and flag invalid casts."""
+    from decimal import Decimal, InvalidOperation
+    import math
+    if val is None or val.strip().lower() in ("", "null", "nan", "none"):
+        return None, True
+    val = val.strip()
+    kind = type(col_type).__name__
+    try:
+        if kind == "LongType":
+            n = Decimal(val)
+            if not n.is_finite() or not -(2**63) <= n < 2**63 or n != n.to_integral_value():
+                return None, False
+            return int(n), True
+        if kind == "DoubleType":
+            n = float(val)
+            return (n, True) if math.isfinite(n) else (None, False)
+        if kind == "BooleanType":
+            token = val.lower()
+            if token in ("true", "1", "yes", "false", "0", "no"):
+                return token in ("true", "1", "yes"), True
+            return None, False
+        return val, True
+    except (ValueError, OverflowError, InvalidOperation):
+        return None, False
+
+
+def parse_envelope_csv(raw_csv, known_cols, source_file, log_type, host, collected_at):
+    """Apply the Spark schema to the same RFC-4180 records used by portable tests."""
+    records = []
+    for raw in parse_csv_rows(raw_csv, known_cols):
+        row = {"_source_file": source_file, "_log_type": log_type, "_gateway_host": host,
+               "_ingested_at": collected_at, "_extra_cols": raw["_extra_cols"], "_cast_errors": []}
+        for header, (name, dtype) in known_cols.items():
+            row[name], ok = _cast_value(raw[header], dtype)
+            if not ok:
+                row["_cast_errors"].append({"column": name, "raw_value": raw[header],
+                                            "target_type": type(dtype).__name__})
+        records.append(row)
+    return records
+
+
 # ---- Mashup process telemetry (PAIN #5) --------------------------------------
 # Reads newline-delimited JSON emitted by collectors/Collect-MashupProcesses.ps1
 # and aggregates per-process memory/CPU so operators can see WHICH mashup
 # container is bloating — the visibility no existing tool provides. [NET-NEW]
 def read_mashup_processes(spark, path):
     """Read NDJSON mashup-process samples into a typed DataFrame."""
-    df = spark.read.option("multiLine", False).json(path)
+    return type_mashup_processes(spark.read.option("multiLine", False).json(path))
+
+
+def type_mashup_processes(df):
+    """Apply the same casts to direct reads and provenance-bearing staged reads."""
     for c, t in [
         ("WorkingSetMB", "double"),
         ("PrivateBytesMB", "double"),

@@ -117,7 +117,15 @@ jobs:
           python-version: '3.12'
 
       - name: Install PySpark + Delta
-        run: pip install -r requirements-dev.txt
+        run: |
+          python -m pip install --report "$RUNNER_TEMP/deps.json" -r requirements-dev.txt
+          python - "$RUNNER_TEMP/deps.json" <<'PYTHON'
+          import json, sys
+          for package in json.load(open(sys.argv[1]))["install"]:
+              metadata = package["metadata"]
+              digest = package["download_info"]["archive_info"]["hashes"]["sha256"]
+              print("RESOLVED", metadata["name"], metadata["version"], digest)
+          PYTHON
 
       - name: Generate synthetic gateway logs
         run: python starter/tests/generate_synthetic_logs.py

@@ -17,6 +17,40 @@ class TenantApiContracts(unittest.TestCase):
     def setUp(self):
         self.m = load()
 
+    def test_activity_identity_minimized_before_landing(self):
+        import os
+        event = {"Id": "one", "UserId": "User@example.invalid", "UserKey": "secret", "ClientIP": "private"}
+        with patch.dict(os.environ, {"PSEUDONYMIZE_IDENTITY":"1", "GATEWAYMON_IDENTITY_KEY":""}):
+            row = self.m.minimize_activity(event)
+            self.assertIsNone(row["UserId"])
+            self.assertNotIn("UserKey", row)
+            self.assertNotIn("ClientIP", row)
+            os.environ["GATEWAYMON_IDENTITY_KEY"] = "a" * 32
+            digest = self.m.minimize_activity(event)["UserId"]
+            self.assertEqual(len(digest), 64)
+            self.assertEqual(self.m.minimize_activity(dict(event, UserId=" user@example.invalid "))["UserId"], digest)
+            os.environ["GATEWAYMON_IDENTITY_KEY"] = "b" * 32
+            self.assertNotEqual(self.m.minimize_activity(event)["UserId"], digest)
+            os.environ.update(PSEUDONYMIZE_IDENTITY="0", GATEWAYMON_ALLOW_RAW_IDENTITY="0")
+            with self.assertRaises(ValueError):
+                self.m.minimize_activity(event)
+
+    def test_throttled_and_transient_get_has_bounded_retries(self):
+        from unittest.mock import Mock
+        m = self.m
+        with patch.object(m, "requests", create=True) as http, patch.object(m.time, "sleep") as sleep:
+            ok = Mock(status_code=200)
+            ok.json.return_value = {"value": []}
+            http.get.side_effect = [Mock(status_code=429, headers={"Retry-After":"3"}),
+                                    Mock(status_code=503, headers={}), ok]
+            self.assertEqual(m._get("synthetic", "token"), {"value":[]})
+            self.assertEqual([c.args[0] for c in sleep.call_args_list], [3, 2])
+            http.get.side_effect = None
+            http.get.return_value = Mock(status_code=503, headers={})
+            with self.assertRaises(RuntimeError):
+                m._get("synthetic", "token")
+            self.assertEqual(http.get.call_count, 9)
+
     def test_bad_lookback_precedes_all_writes(self):
         m = self.m
         m.MOCK = True

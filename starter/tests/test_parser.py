@@ -9,9 +9,7 @@ This closes part of the verification gap WITHOUT a live gateway or Fabric:
 it proves the pure-Python parsing logic (the part that doesn't need Spark)
 survives the edge cases that break the official Microsoft PBIT template.
 
-The functions below are copies of the notebook's pure-Python helpers, kept in
-sync manually. If you change the notebook parser, update these too (documented
-limitation of not having a shared module in a notebook-first repo).
+These tests import the portable reader used by the Bronze collector-envelope path.
 
 Run:  python test_parser.py
 Exit: 0 = all pass, 1 = failure.
@@ -22,8 +20,8 @@ import sys, os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "notebooks"))
 try:
     from gateway_bronze_lib import (
-        normalize_eval_context_py as normalize_eval_context,
-        parse_csv_rows as parse_csv_schema_adaptive,
+        normalize_eval_context_py,
+        parse_csv_rows,
     )
 
     _USE_LIB = True
@@ -70,7 +68,7 @@ QE_KNOWN = {
 }
 
 
-# parse_csv_schema_adaptive and normalize_eval_context are imported above from
+# parse_csv_rows and normalize_eval_context are imported above from
 # gateway_bronze_lib (parse_csv_rows / normalize_eval_context_py) when available —
 # this keeps the tests exercising the single source of truth instead of a
 # hand-maintained duplicate. See the _USE_LIB import guard above.
@@ -94,7 +92,7 @@ def run(out_dir):
     ).read()
 
     print("Test group 1: schema-adaptive QueryExecution parse")
-    recs = parse_csv_schema_adaptive(qe, QE_KNOWN)
+    recs = parse_csv_rows(qe, QE_KNOWN)
     check("parsed at least 1 row", len(recs) > 0)
     # every row has all known columns present (missing filled with None)
     check(
@@ -134,16 +132,16 @@ def run(out_dir):
     ctxs = [r[idx] for r in qs_rows[1:] if len(r) > idx]
     parsed_ids = []
     for c in ctxs:
-        norm = normalize_eval_context(c)
+        norm = normalize_eval_context_py(c)
         if norm and norm.strip().startswith("{"):
             parsed_ids.append(json.loads(norm).get("artifactId"))
     check(
         "at least one base64 or direct-JSON context yielded artifactId", any(parsed_ids)
     )
-    check("empty context returns None safely", normalize_eval_context("") is None)
+    check("empty context returns None safely", normalize_eval_context_py("") is None)
     check(
         "garbage context does not raise",
-        normalize_eval_context("!!not-json-not-b64!!") == "!!not-json-not-b64!!",
+        normalize_eval_context_py("!!not-json-not-b64!!") == "!!not-json-not-b64!!",
     )
 
     print("Test group 3: silent cast-drop detection (U14)")

@@ -373,7 +373,7 @@ DIVIDE (
 
 // -- Activities + adoption (Timeline / Tenant Overview) --
 [Activities (period)] := COUNTROWS ( gold_activities )
-[Unique Active Users] := DISTINCTCOUNT ( gold_activities[UserId] )
+[Unique Active Users] := DISTINCTCOUNTNOBLANK ( gold_activities[UserId] )
 
 // Month-over-month growth (needs Date table + mark-as-date-table)
 [Activities MoM %] :=
