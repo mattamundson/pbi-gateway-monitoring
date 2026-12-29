@@ -19,6 +19,7 @@ and [live tenant findings](../LIVE-TENANT-FINDINGS.md) for distinct evidence.
 | gold_gateway_query_windows | GatewayObjectId × completed five-minute UTC event window | Historical replay reconciles only through cutoff; newer windows remain. |
 | gold_gateway_health | One gateway per as-of inventory observation | Latest observed status is separate from last Live observation. Future observations excluded; never-live gateway age is null. Spool metrics come from the most recent eligible host observation and carry its timestamp. |
 | gold_dim_gateway | SCD2 history per gateway | Current reporting uses separate current-row entity. |
+| gold_gateway_datasources | Latest tenant-wide cluster and datasource snapshot | Require a unique latest enumeration, complete counts and unique keys. An explicitly complete empty enumeration clears the snapshot. Disabled collection preserves the prior timestamp. |
 | gold_inventory | One item in an enumerated workspace | Full scanner enumeration precedes snapshot replacement; incomplete scan fails. |
 | gold_activities / gold_refreshables | Activity event / refreshable item | Page extraction must complete before writing; missing enabled inputs fail rather than clear Gold. |
 
@@ -139,6 +140,25 @@ zero-second duration remains zero.
 - Live API rate limits, Direct Lake rendering, Activator delivery, OneLake writes,
   and FPM/Capacity Metrics live modes are not established by local tests.
 
+## Reporting and migration checks
+
+The [report](../starter/report/README.md) uses the Silver execution population for
+duration statistics and day keys for relationships. Rebuild the affected Gold
+tables together before binding the revised model. Keep the previous model
+and its source versions available for rollback. A workspace must represent
+one tenant and one authoritative inventory feed. Independent inventory scopes
+need separate storage or a scope key before using this projection.
+
+| Stage | Check before cutover | Stop or rollback condition |
+| --- | --- | --- |
+| Preserve | Pause writers. Record the collector version, checkpoint bytes, pending journals, landing URIs, content digests and Delta versions. Retain a read-only copy. | An in-flight delivery is unaccounted for or backup restore is untested. |
+| Rebuild | On an isolated copy, restore a consistent checkpoint and file set. Rebuild Bronze where file identities or inventory completeness are missing. Run Silver and Gold in UTC. | Input history is incomplete, counts are ambiguous, a source cannot be read or timestamps are invalid. |
+| Reconcile | Compare counts by host and date, duplicate multiplicities in both directions, latest gateway keys, error totals, status provenance and window boundaries. Repeat the batch, then replay an earlier cutoff. | Unexpected added or removed rows, changed later windows, duplicate current keys or missing probe provenance. |
+| Roll back | Keep writes paused. Rebind the previous model to the preserved tables, restore matching collector code and state, then verify counts before resuming. | Do not mix checkpoints from one version with partially migrated tables from another. |
+
+These are acceptance instructions. No existing tenant, gateway or production
+data has been migrated.
+
 ## Validation and rollout
 
 The local test environment uses Python 3.12, PySpark 3.5.10, Delta Lake 3.2.1,
@@ -146,7 +166,10 @@ JDK 17, PowerShell 7.6.9, Pester 6.0.0 and PSScriptAnalyzer 1.24.0.
 For revision-specific evidence, review the pull request and the
 [workflow results](https://github.com/mattamundson/pbi-gateway-monitoring/actions).
 
-- [ ] Confirm all required hosted tests and lint pass on the reviewed revision.
+- [x] [PR #14](https://github.com/mattamundson/pbi-gateway-monitoring/pull/14)
+  passed [hosted tests](https://github.com/mattamundson/pbi-gateway-monitoring/actions/runs/52558090788)
+  and [lint](https://github.com/mattamundson/pbi-gateway-monitoring/actions/runs/52558090793)
+  on `d2c4c45a`. Later revisions require their own checks.
 - [x] Verify the pinned vendor imports and command parameter sets on hosted
   Windows and inspect all eight suites in the Pester XML (revision above).
 - [ ] Before any migration, back up checkpoints and snapshot the source and

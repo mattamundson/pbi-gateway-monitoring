@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 QUICK = (
     "scripts/render_tasklist.py --check",
     "starter/tests/test_tasklist.py",
+    "starter/tests/test_report_contract.py",
     "starter/tests/generate_synthetic_logs.py",
     "starter/tests/test_required_checks.py",
     "starter/tests/test_parser.py",

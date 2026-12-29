@@ -14,14 +14,34 @@ table silver_identity_attribution
 		sourceColumn: attribution_confidence
 		summarizeBy: none
 
-	column 'ExecutingUser'
+	column 'GatewayObjectId'
 		dataType: string
-		sourceColumn: ExecutingUser
+		sourceColumn: GatewayObjectId
 		summarizeBy: none
 
-	column 'ItemName'
+	column 'DataSource'
 		dataType: string
-		sourceColumn: ItemName
+		sourceColumn: DataSource
+		summarizeBy: none
+
+	column 'QueryType'
+		dataType: string
+		sourceColumn: QueryType
+		summarizeBy: none
+
+	column 'QueryTrackingId'
+		dataType: string
+		sourceColumn: QueryTrackingId
+		summarizeBy: none
+
+	column 'QueryExecutionDuration'
+		dataType: int64
+		sourceColumn: QueryExecutionDuration
+		summarizeBy: none
+
+	column '_partition_date'
+		dataType: dateTime
+		sourceColumn: _partition_date
 		summarizeBy: none
 
 	partition silver_identity_attribution = entity

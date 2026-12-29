@@ -149,6 +149,9 @@ def _write_gold(rows: list[dict], table: str) -> int:
         df = spark.createDataFrame(rows, _GOLD_SCHEMAS[table])
         for column in ("ActivityDate", "RefreshDate"):
             if column in df.columns:
+                # UTC ISO strings are already normalized. Derive the day before
+                # casting so the session time zone cannot shift the date key.
+                df = df.withColumn("_partition_date", F.to_date(F.substring(column, 1, 10)))
                 df = df.withColumn(column, F.to_timestamp(F.concat(F.col(column), F.lit("Z"))))
         write_registered_delta_snapshot(spark, df, table)
         print(f"[gold] {table}: wrote {len(rows)} rows (delta)")

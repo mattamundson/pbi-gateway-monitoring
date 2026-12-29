@@ -10,10 +10,10 @@ live work; **backlog** = no completion claim.
 
 | Status | Tasks |
 |---|---:|
-| backlog | 24 |
+| backlog | 23 |
 | live-gated | 11 |
 | local-tested | 7 |
-| partial | 8 |
+| partial | 9 |
 
 ## Phase 0 — Correctness blockers
 
@@ -80,7 +80,7 @@ live work; **backlog** = no completion claim.
 
 | Task | Status | Evidence / boundary |
 |---|---|---|
-| T37 Automate everything about the model that can be automated | backlog | No completion claim; consult implementation and applicable current verification. |
+| T37 Automate everything about the model that can be automated | partial | Generated report and model checks, relationship grain and Spark output columns. Desktop rendering, DAX execution and live bindings remain open. |
 | T38 Report parity and trend pages | backlog | No completion claim; consult implementation and applicable current verification. |
 | T39 Human validation gates | backlog | No completion claim; consult implementation and applicable current verification. |
 

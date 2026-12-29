@@ -1,4 +1,14 @@
 table silver_triage
+	column '_partition_date'
+		dataType: dateTime
+		sourceColumn: _partition_date
+		summarizeBy: none
+
+	column 'GatewayObjectId'
+		dataType: string
+		sourceColumn: GatewayObjectId
+		summarizeBy: none
+
 	column 'DataSource'
 		dataType: string
 		sourceColumn: DataSource

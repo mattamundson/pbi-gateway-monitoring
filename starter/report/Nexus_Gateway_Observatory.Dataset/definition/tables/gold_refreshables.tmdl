@@ -29,6 +29,11 @@ table gold_refreshables
 		sourceColumn: RefreshDate
 		summarizeBy: none
 
+	column '_partition_date'
+		dataType: dateTime
+		sourceColumn: _partition_date
+		summarizeBy: none
+
 	partition gold_refreshables = entity
 		mode: directLake
 		source

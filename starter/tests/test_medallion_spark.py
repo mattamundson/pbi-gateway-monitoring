@@ -435,7 +435,18 @@ gold.build_gold_query_performance()
 gold.build_gold_cluster_load()
 gold.build_gold_dim_gateway()
 
+# Compare the generated model inputs with real outputs, including the
+# current-only gateway entity. No Desktop or live tenant is used here.
+from test_report_contract import model
+for table in ("gold_query_performance", "gold_gateway_health", "gold_cluster_load",
+              "gold_dim_gateway", "silver_triage", "silver_identity_attribution"):
+    entity = "gold_dim_gateway_current" if table == "gold_dim_gateway" else table
+    absent = set(dict(model.SCHEMA[table])) - set(read_tbl(entity).columns)
+    check(not absent, f"{entity} covers report columns (missing: {sorted(absent)})")
+
 gqp = read_tbl("gold_query_performance")
+totals = gqp.agg(F.sum("spooled_count"), F.sum("spool_write_ms_sum")).first()
+check(tuple(totals) == (3, 170), f"spool totals use execution counts and elapsed time: {totals}")
 MEASURES_DAX_DEPS = [
     "query_count", "error_count", "error_rate_pct", "duration_avg_ms",
     "duration_p95_ms", "duration_max_ms", "spool_total_bytes_sum",

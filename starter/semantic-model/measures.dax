@@ -51,23 +51,24 @@
 VAR LastHeartbeat =
     MAX ( gold_gateway_health[last_heartbeat_utc] )
 VAR AgeMinutes =
-    DATEDIFF ( LastHeartbeat, NOW (), MINUTE )
+    DATEDIFF ( LastHeartbeat, UTCNOW (), MINUTE )
 RETURN
     IF ( ISBLANK ( LastHeartbeat ), BLANK (), AgeMinutes )
 
 
-// Gateway Status (text) — Live/Offline/Unknown label for visuals
+// Node status is meaningful only at single-gateway grain.
 [Gateway Status] :=
 VAR Age = [Heartbeat Age (minutes)]
+VAR Observed = SELECTEDVALUE ( gold_gateway_health[status_current] )
 RETURN
     SWITCH (
         TRUE (),
-        ISBLANK ( Age ),   "Unknown",
-        Age > 10,          "OFFLINE",
-        Age > 5,           "Degraded",
+        NOT HASONEVALUE ( gold_gateway_health[GatewayObjectId] ), "Unknown",
+        Observed = "Offline" || Age > 10, "OFFLINE",
+        ISBLANK ( Age ) || Observed <> "Live", "Unknown",
+        Age > 5, "Degraded",
         "Live"
     )
-
 
 // Nodes Offline — count of nodes where heartbeat_age_minutes > threshold
 // [Assumption] threshold from config; hardcoded to 10 here for reference
@@ -82,25 +83,19 @@ CALCULATE (
 // SECTION 2: Query Duration (Pains #1, #2)
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Avg Query Duration (ms) — simple average from gold_query_performance
+// Use execution grain for duration statistics. An average or a percentile
+// of hourly summaries does not represent the selected execution population.
 [Avg Query Duration (ms)] :=
-AVERAGEX (
-    gold_query_performance,
-    gold_query_performance[duration_avg_ms]
-)
+AVERAGE ( silver_identity_attribution[QueryExecutionDuration] )
 
-
-// P95 Query Duration (ms)
-// PERCENTILE.INC requires import mode; in DirectLake use PERCENTILEX.INC
-// [Unverified] PERCENTILEX.INC over DirectLake column may fall back to
-//              engine-computed approximation — validate in Phase 5
 [P95 Query Duration (ms)] :=
 PERCENTILEX.INC (
-    gold_query_performance,
-    gold_query_performance[duration_p95_ms],
+    FILTER ( silver_identity_attribution, NOT ISBLANK ( silver_identity_attribution[QueryExecutionDuration] ) ),
+    silver_identity_attribution[QueryExecutionDuration],
     0.95
 )
 
+[Execution Count] := COUNTROWS ( silver_identity_attribution )
 
 // Max Query Duration (ms)
 [Max Query Duration (ms)] :=
@@ -119,13 +114,9 @@ RETURN
     DIVIDE ( TotalErrors, TotalQueries, 0 ) * 100
 
 
-// Error Rate 5-min (from gateway health snapshot) — for sparkline / alerting
+// Weighted across gateways at the snapshot cutoff.
 [Error Rate 5min %] :=
-CALCULATE (
-    AVERAGE ( gold_gateway_health[error_rate_pct] ),
-    gold_gateway_health[_partition_date] = TODAY ()
-)
-
+100 * DIVIDE ( SUM ( gold_gateway_health[error_count_5min] ), SUM ( gold_gateway_health[query_count_5min] ) )
 
 // ─────────────────────────────────────────────────────────────────────────────
 // SECTION 4: Gateway CPU and Memory (Pain #5)
@@ -166,7 +157,7 @@ AVERAGE ( gold_gateway_health[system_cpu_avg] ) - AVERAGE ( gold_gateway_health[
 // [Assumption] Uses gold_query_performance aggregated values
 [Spool Throughput (MB/s)] :=
 VAR TotalBytes = SUMX ( gold_query_performance, gold_query_performance[spool_total_bytes_sum] )
-VAR TotalWriteMs = SUMX ( gold_query_performance, gold_query_performance[spool_writing_ms_avg] * gold_query_performance[query_count] )
+VAR TotalWriteMs = SUM ( gold_query_performance[spool_write_ms_sum] )
 RETURN
     DIVIDE (
         DIVIDE ( TotalBytes, 1048576 ),    -- bytes to MB
@@ -187,7 +178,7 @@ RETURN
     SWITCH (
         TRUE (),
         ISBLANK ( FreePct ),    "Unknown",
-        FreePct <= 5,           "CRITICAL",
+        FreePct < 5,           "CRITICAL",
         FreePct <= 15,          "LOW",
         "OK"
     )
@@ -242,7 +233,7 @@ RETURN
     SWITCH (
         TRUE (),
         ISBLANK ( UtilPct ),    "Unknown",
-        UtilPct >= 80,          "SATURATED",
+        UtilPct > 80,          "SATURATED",
         UtilPct >= 60,          "HIGH",
         "OK"
     )
@@ -343,20 +334,20 @@ DIVIDE (
 
 // Spooled Query % — what fraction of queries required disk spooling
 [Spooled Query %] :=
-AVERAGEX ( gold_query_performance, gold_query_performance[spooled_pct] )
+100 * DIVIDE ( SUM ( gold_query_performance[spooled_count] ), SUM ( gold_query_performance[query_count] ) )
 
 // ---- Mashup process health (PAIN #5) [NET-NEW] ----
 // Peak working set across mashup containers per gateway; drives the "runaway" alert.
-Peak Mashup Working Set (MB) =
+[Peak Mashup Working Set (MB)] :=
     MAX ( gold_mashup_health[peak_working_set_mb] )
 
-Runaway Mashup Containers =
+[Runaway Mashup Groups] :=
     CALCULATE (
         COUNTROWS ( gold_mashup_health ),
         gold_mashup_health[runaway_container] = TRUE ()
     )
 
-Avg Mashup Working Set (MB) =
+[Avg Mashup Working Set (MB)] :=
     AVERAGE ( gold_mashup_health[avg_working_set_mb] )
 
 
@@ -420,7 +411,7 @@ RETURN DIVIDE ( Curr - Prev, Prev, BLANK () ) * 100
 // SECTION 12: Cross-cutting — flagship match rate + executive risk (NEW)
 // ═════════════════════════════════════════════════════════════════════════════
 
-// Model-level mirror of starter/kql/04_identity_match_rate.kql (the flagship number)
+// Share with an attribution signal. The KQL identity match experiment is separate.
 [Match Rate %] :=
 VAR Total = COUNTROWS ( silver_identity_attribution )
 VAR Attributed =
@@ -428,28 +419,38 @@ VAR Attributed =
         COUNTROWS ( silver_identity_attribution ),
         NOT ( silver_identity_attribution[attribution_confidence] = "UNATTRIBUTED" )
     )
-RETURN DIVIDE ( Attributed, Total, 0 ) * 100
+RETURN DIVIDE ( COALESCE ( Attributed, 0 ), Total ) * 100
 
-[Attribution Coverage %] := 100 - [Attribution % Unattributed]
+[Attribution Coverage %] := [Match Rate %]
 
-// Executive open-risk counter — offline nodes + critical spool + saturated net + failing datasources
+// Snapshot grain is one row per (GatewayClusterId, DatasourceId).
+[Datasource Count] := COUNTROWS ( gold_gateway_datasources )
+
+[Datasources In Error] :=
+CALCULATE (
+    COUNTROWS ( gold_gateway_datasources ),
+    gold_gateway_datasources[StatusSource] = "probe",
+    NOT ( gold_gateway_datasources[Status] IN { "Live", "Unknown", BLANK (), "" } )
+)
+
+[Critical Spool Nodes] :=
+CALCULATE (
+    COUNTROWS ( gold_gateway_health ),
+    NOT ISBLANK ( gold_gateway_health[spool_free_pct] ) && gold_gateway_health[spool_free_pct] < 5
+)
+
+[Saturated Nodes] :=
+CALCULATE ( COUNTROWS ( gold_gateway_health ), gold_gateway_health[network_utilization_pct_avg] > 80 )
+
 [Open Risk Count] :=
-VAR OfflineNodes = [Nodes Offline]
-VAR CritSpool = CALCULATE ( COUNTROWS ( gold_gateway_health ), gold_gateway_health[spool_free_pct] <= 5 )
-VAR SatNet = CALCULATE ( COUNTROWS ( gold_gateway_health ), gold_gateway_health[network_utilization_pct_avg] >= 80 )
-VAR BadDS = CALCULATE ( COUNTROWS ( gold_gateway_datasources ), gold_gateway_datasources[Status] = "Error" )
-RETURN OfflineNodes + CritSpool + SatNet + BadDS
+[Nodes Offline] + [Critical Spool Nodes] + [Saturated Nodes] + [Datasources In Error]
 
 [Top Risk (text)] :=
 SWITCH (
     TRUE (),
-    [Nodes Offline] > 0,                                  "Gateway node offline",
-    CALCULATE ( COUNTROWS ( gold_gateway_health ), gold_gateway_health[spool_free_pct] <= 5 ) > 0, "Spool disk critical",
-    CALCULATE ( COUNTROWS ( gold_gateway_health ), gold_gateway_health[network_utilization_pct_avg] >= 80 ) > 0, "Network saturated",
-    CALCULATE ( COUNTROWS ( gold_gateway_datasources ), gold_gateway_datasources[Status] = "Error" ) > 0, "Datasource credential error",
-    "No open risks"
+    [Nodes Offline] > 0, "Gateway node offline",
+    [Critical Spool Nodes] > 0, "Spool disk critical",
+    [Saturated Nodes] > 0, "Network saturated",
+    [Datasources In Error] > 0, "Datasource probe reported a problem",
+    "No confirmed risk in observed data"
 )
-
-// -- Credential drift (Credential & Datasource Health page) --
-[Datasources In Error] := CALCULATE ( COUNTROWS ( gold_gateway_datasources ), gold_gateway_datasources[Status] = "Error" )
-[Datasource Count] := DISTINCTCOUNT ( gold_gateway_datasources[DatasourceId] )

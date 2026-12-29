@@ -292,6 +292,8 @@ def build_gold_query_performance():
         F.round(F.expr("percentile_approx(QueryExecutionDuration, 0.95)"), 0).alias("duration_p95_ms"),
         F.max("QueryExecutionDuration").alias("duration_max_ms"),
         F.sum("SpoolingTotalDataSize").alias("spool_total_bytes_sum"),
+        F.sum("SpoolingDiskWritingDuration").alias("spool_write_ms_sum"),
+        F.sum(F.when(F.col("is_spooled"), 1).otherwise(0)).alias("spooled_count"),
         F.round(F.avg("SpoolingDiskWritingDuration"), 0).alias("spool_writing_ms_avg"),
         F.round(F.avg("DataReadingAndSerializationDuration"), 0).alias("data_reading_ms_avg"),
         F.round(F.avg("DiskRead"), 2).alias("disk_read_bps_avg"),
@@ -581,6 +583,47 @@ def build_gold_dim_gateway():
     write_gold(current, "gold_dim_gateway_current")
 
 
+def build_gold_gateway_datasources():
+    """[NET-NEW] One cluster/datasource per complete tenant enumeration.
+
+    Use the envelope ledger so an empty list can clear the snapshot. Never
+    infer a deletion from partial detail or from a disabled collector.
+    """
+    observations = read_silver("bronze_inventory_observations")
+    if observations is None:
+        return
+    latest = (observations.select("_landing_file_id", "CollectedAtUTC",
+                                  "datasource_enumeration_complete", "datasource_count")
+              .orderBy(F.desc("CollectedAtUTC")).limit(2).collect())
+    if not latest:
+        return
+    batch = latest[0]
+    if len(latest) > 1 and latest[1].CollectedAtUTC == batch.CollectedAtUTC:
+        raise ValueError("Ambiguous latest datasource enumeration")
+    if batch.datasource_enumeration_complete is None and batch.datasource_count is None:
+        return  # Datasource collection disabled. Preserve the prior observation time.
+    if (batch.datasource_enumeration_complete is not True or batch.datasource_count is None
+            or batch.CollectedAtUTC is None or not batch._landing_file_id):
+        raise ValueError("Incomplete datasource enumeration")
+
+    schema = ("GatewayClusterId string, GatewayClusterName string, DatasourceId string, "
+              "DatasourceName string, DatasourceType string, Status string, StatusSource string, "
+              "CollectedAtUTC timestamp")
+    empty = spark.createDataFrame([], schema)
+    detail = read_silver("bronze_gateway_datasources")
+    rows = empty if detail is None else (
+        detail.where(F.col("_landing_file_id") == batch._landing_file_id).select(*empty.columns))
+    keys = ["GatewayClusterId", "DatasourceId"]
+    if rows.count() != batch.datasource_count:
+        raise ValueError("Datasource detail count disagrees with inventory")
+    if not rows.where("GatewayClusterId IS NULL OR trim(GatewayClusterId) = '' OR "
+                      "DatasourceId IS NULL OR trim(DatasourceId) = '' OR CollectedAtUTC IS NULL").isEmpty():
+        raise ValueError("Missing datasource key or observation time")
+    if not rows.groupBy(*keys).count().where("count > 1").isEmpty():
+        raise ValueError("Duplicate datasource key within inventory")
+    write_gold(rows, "gold_gateway_datasources")
+
+
 def build_gold_mashup_health(as_of=None):
     samples = read_silver("bronze_mashup_processes")
     if samples is not None:
@@ -604,5 +647,6 @@ if __name__ == "__main__" or os.environ.get("GATEWAYMON_AUTORUN", "1") != "0":
     build_gold_query_performance()
     build_gold_cluster_load()
     build_gold_dim_gateway()
+    build_gold_gateway_datasources()
     build_gold_mashup_health()
     print("=== 03_gold_aggregate.py complete ===")

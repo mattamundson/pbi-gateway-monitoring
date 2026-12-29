@@ -39,6 +39,9 @@ jobs:
           python scripts/render_tasklist.py --check
           python starter/tests/test_tasklist.py
 
+      - name: Verify report generation, relationships and measure references
+        run: python starter/tests/test_report_contract.py
+
       - name: Generate synthetic gateway logs
         run: python starter/tests/generate_synthetic_logs.py
 

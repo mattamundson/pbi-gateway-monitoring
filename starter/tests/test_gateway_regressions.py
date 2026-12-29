@@ -443,6 +443,42 @@ class GatewayRegressionTests(unittest.TestCase):
         rule = next(r["condition"] for r in rules if r["name"] == "credential-drift")
         self.assertEqual([r.DatasourceId for r in ds.where(rule).collect()], ["ds2"])
 
+    def test_datasource_snapshot_requires_complete_unambiguous_enumeration(self):
+        gold = load_notebook("03_gold_aggregate.py", "datasource_snapshot")
+        stamp = datetime(2026, 7, 2, 10)
+        obs = ("_landing_file_id string, CollectedAtUTC timestamp, "
+               "datasource_enumeration_complete boolean, datasource_count int")
+        schema = ("_landing_file_id string, GatewayClusterId string, GatewayClusterName string, "
+                  "DatasourceId string, DatasourceName string, DatasourceType string, "
+                  "Status string, StatusSource string, CollectedAtUTC timestamp, ConnectionDetails string")
+        row = ("a", "cluster", "east", "d", "warehouse", "SQL", "Error", "probe", stamp, "omit")
+        other = ("a", "other", "west", "d", "warehouse", "SQL", "ProbeFailed", "probe-failed", stamp, "omit")
+        self.write_table("bronze_gateway_datasources", [row, other], schema)
+        self.write_table("bronze_inventory_observations", [("a", stamp, True, 2)], obs)
+        gold.build_gold_gateway_datasources()
+        target = "gold_gateway_datasources"
+        self.assertNotIn("ConnectionDetails", self.read_table(target).columns)
+        self.assertEqual({r.StatusSource for r in self.read_table(target).collect()}, {"probe", "probe-failed"})
+        for records, reason in [
+            ([("a", stamp, False, None)], "Incomplete"),
+            ([("a", stamp, True, 1)], "count"),
+            ([("a", stamp, True, 2), ("b", stamp, True, 0)], "Ambiguous"),
+        ]:
+            self.write_table("bronze_inventory_observations", records, obs)
+            with self.assertRaisesRegex(ValueError, reason):
+                gold.build_gold_gateway_datasources()
+        self.write_table("bronze_inventory_observations", [("a", stamp, True, 2)], obs)
+        self.write_table("bronze_gateway_datasources", [row, row], schema)
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            gold.build_gold_gateway_datasources()
+        self.write_table("bronze_inventory_observations", [("b", stamp, None, None)], obs)
+        gold.build_gold_gateway_datasources()
+        self.assertEqual(self.read_table(target).count(), 2)
+        self.write_table("bronze_inventory_observations", [("a", stamp, True, 2),
+                         ("b", stamp + timedelta(minutes=1), True, 0)], obs)
+        gold.build_gold_gateway_datasources()
+        self.assertEqual(self.read_table(target).count(), 0)
+
     def test_empty_collector_payloads_and_null_disk_schema(self):
         import json
         from unittest.mock import patch

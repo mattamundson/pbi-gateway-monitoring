@@ -25,4 +25,4 @@ table Date
 	// [Unverified] Mark-as-date-table + calculated Date range must be set in Desktop.
 	partition Date = calculated
 		mode: import
-		source = Calendar(DATE(2024,1,1), DATE(2026,12,31))
+		source = ADDCOLUMNS(CALENDAR(DATE(2024,1,1), DATE(YEAR(TODAY()) + 1,12,31)), "Year", YEAR([Date]), "Month", FORMAT([Date], "MMM"), "Year-Month", FORMAT([Date], "yyyy-MM"))

@@ -307,8 +307,8 @@
       "phase": 5,
       "title": "Automate everything about the model that can be automated",
       "size": "M",
-      "status": "backlog",
-      "evidence": "No completion claim; consult implementation and applicable current verification."
+      "status": "partial",
+      "evidence": "Generated report and model checks, relationship grain and Spark output columns. Desktop rendering, DAX execution and live bindings remain open."
     },
     {
       "id": "T38",

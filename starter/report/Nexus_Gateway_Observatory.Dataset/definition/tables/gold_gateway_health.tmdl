@@ -9,6 +9,16 @@ table gold_gateway_health
 		sourceColumn: last_heartbeat_utc
 		summarizeBy: none
 
+	column 'query_count_5min'
+		dataType: int64
+		sourceColumn: query_count_5min
+		summarizeBy: none
+
+	column 'error_count_5min'
+		dataType: int64
+		sourceColumn: error_count_5min
+		summarizeBy: none
+
 	column 'heartbeat_age_minutes'
 		dataType: double
 		sourceColumn: heartbeat_age_minutes
