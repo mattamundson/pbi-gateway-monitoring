@@ -105,7 +105,8 @@ eight Pester suites and emits XML. Vendor API calls and service/counter reads
 inside the suites are mocked, so no sign-in, gateway registration, live
 tenant access, subscription or paid workload is required. No raw event log
 contents are printed. It fails if any suite is missing, empty, skipped,
-inconclusive or failed. The native runner is not yet verified on a Windows host;
+inconclusive or failed. The [hosted Windows run](https://github.com/mattamundson/pbi-gateway-monitoring/actions/runs/52457577186/job/162613628393)
+on `32712edb` passed all 100 cases across the eight suites. Actual
 live gateway permissions and behavior remain a separate acceptance requirement.
 
 Local Linux PowerShell can validate transferable logic and parse every script,

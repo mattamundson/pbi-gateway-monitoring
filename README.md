@@ -8,7 +8,7 @@ Start with the [local demo](#run-locally), then follow one failed request throug
 
 PowerShell collectors stage data for a PySpark pipeline. Delta Lake stores query-level evidence, gateway history and five-minute error rates. The [Power BI report](starter/report/) and [alert rules](starter/alerting/) are integration artifacts for a Fabric pilot.
 
-**Validation scope.** [Local test results](docs/ENGINEERING-REVIEW.md) cover synthetic data, real Spark and Delta operations, and mocked collector behavior. Hosted checks, native Windows module compatibility, production migration and end-to-end Fabric operation remain separate gates. The [tenant findings](LIVE-TENANT-FINDINGS.md) describe earlier pilot observations. Live identity match rates remain unknown.
+**Validation scope.** The [engineering review](docs/ENGINEERING-REVIEW.md) covers Spark and Delta regressions with synthetic data. The [Windows job](https://github.com/mattamundson/pbi-gateway-monitoring/actions/runs/52457577186/job/162613628393) verified pinned module imports and ran 100 collector tests. Service calls in those tests use mocks. Production migration and live Fabric acceptance remain open. The [tenant findings](LIVE-TENANT-FINDINGS.md) describe earlier pilot observations. Live identity match rates remain unknown.
 
 ## Trace a failure
 

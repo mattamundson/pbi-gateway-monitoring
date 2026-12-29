@@ -92,15 +92,15 @@
       "title": "Fix collector silent-failure modes and spool-path discovery",
       "size": "M",
       "status": "partial",
-      "evidence": "Content-version checkpoint, event overlap and crash-recovery journal, health snapshots; native Windows and live retention gates open."
+      "evidence": "Content checkpoints, event overlap and journal recovery tested on hosted Windows. Live retention and service paths remain open."
     },
     {
       "id": "T11",
       "phase": 1,
       "title": "Pester suite for all seven collectors + bring them into CI lint scope",
       "size": "L",
-      "status": "partial",
-      "evidence": "Eight Pester suites, locked vendor versions and shared Windows validator; native execution required."
+      "status": "local-tested",
+      "evidence": "All seven collectors covered. [Windows](https://github.com/mattamundson/pbi-gateway-monitoring/actions/runs/52457577186/job/162613628393) passed 100 tests in eight suites with pinned imports. [Lint](https://github.com/mattamundson/pbi-gateway-monitoring/actions/runs/52457577248) passed."
     },
     {
       "id": "T12",

@@ -4,6 +4,7 @@ import importlib.util
 from pathlib import Path
 import unittest
 from unittest.mock import patch
+from urllib.parse import urlencode
 
 def load():
     spec = importlib.util.spec_from_file_location("extract", Path(__file__).resolve().parents[1] / "notebooks/00_tenant_extract.py")
@@ -46,6 +47,28 @@ class TenantApiContracts(unittest.TestCase):
                 else:
                     with self.assertRaises(RuntimeError):
                         m.extract_activity_events("synthetic", 0)
+
+    def test_activity_token_survives_http_query_encoding(self):
+        m = self.m
+        # The API returns an escaped token. Exercise _get and serialize its
+        # params at the HTTP boundary without a network or requests dependency.
+        token = "%2BRID%3Aabc%2F%3D%23RT%3A1%26x%252B"
+        with patch.object(m, "requests", create=True) as http:
+            http.get.return_value.status_code = 200
+            http.get.return_value.json.side_effect = [
+                {"activityEventEntities": [], "continuationToken": token, "lastResultSet": False},
+                {"activityEventEntities": [{"Id": "a"}], "lastResultSet": True},
+            ]
+            self.assertEqual(m.extract_activity_events("synthetic", 0), [{"Id": "a"}])
+            self.assertEqual(http.get.call_count, 2)
+            self.assertEqual(urlencode(http.get.call_args.kwargs["params"]), "continuationToken=" + token)
+
+    def test_equivalent_activity_tokens_cannot_loop(self):
+        pages = [{"activityEventEntities": [], "continuationToken": value}
+                 for value in ("%2Babc", "+abc")]
+        with patch.object(self.m, "_get", side_effect=pages):
+            with self.assertRaisesRegex(RuntimeError, "repeated"):
+                self.m.extract_activity_events("synthetic", 0)
 
     def test_duplicate_workspace_snapshot_rejected(self):
         m = self.m

@@ -1,6 +1,6 @@
 # Engineering review and operational notes
 
-This record describes reproducible local behavior. Live Fabric acceptance is still open.
+This record distinguishes local checks from hosted Windows results. Live Fabric acceptance is still open.
 See [test workflow](../.github/workflows/tests.yml), [test catalog](../starter/tests/README.md),
 and [live tenant findings](../LIVE-TENANT-FINDINGS.md) for distinct evidence.
 
@@ -42,6 +42,11 @@ for Spark, Delta, Linux PowerShell and native Windows checks.
 | Gateway version conflict | Preserve the previous dimension. Reconcile tied states and changes at or before the current version start before retrying. |
 | Incomplete tenant response | Retain the previous snapshot for that table. Resolve paging, duplicate IDs, conflicting observations or capacity API errors before retrying. A complete, explicitly empty result can clear a snapshot. |
 | Enabled feed blocked | Confirm the same feature flags reach preflight and extraction. The deploy notebook enables all three by default. Set `EXTRACT_RESPECT_CONFIG_FLAGS=1` to honor the configured subset. |
+
+The [Activity Events API](https://learn.microsoft.com/en-us/rest/api/power-bi/admin/get-activity-events#examples)
+returns escaped continuation tokens. Decode once before passing them to the
+HTTP client. The offline regression checks query serialization and rejects
+repeated tokens even when their escaped representations differ.
 
 The nested `tenantExtract.activityLookbackDays` setting takes precedence
 over the legacy top-level value. Zero includes today. A negative or fractional
@@ -124,16 +129,13 @@ zero-second duration remains zero.
 - The vendor lock in `starter/config/collector-modules.json` explicitly selects
   the published DataGateway 3000.318.6 and MicrosoftPowerBIMgmt 1.3.84 module
   families, including submodules. Collectors check and import exact versions
-  before authentication and reject mixed/wrong loaded versions. These are
-  candidate pins verified against official package metadata, not yet
-  native-validated vendor compatibility. PowerShell 7.4 or later is required.
-- The Windows CI job runs the eight required Pester suites with a discovery and
-  execution gate for each. Linux mock tests and static analysis are supplemental
-  evidence only. The disk-spool suite also ran via a synthetic drive qualifier and CIM mock;
-  actual Windows drive/CIM and the complete hosted suite remain unverified.
-  The shared Windows runner performs actual module imports, native command
-  discovery and read-only event-log metadata/filesystem probes before Pester;
-  actual gateway service/account path testing is separate.
+  before authentication and reject mixed/wrong loaded versions. PowerShell 7.4 or later is required.
+- [Hosted Windows validation](https://github.com/mattamundson/pbi-gateway-monitoring/actions/runs/52457577186/job/162613628393)
+  on `32712edb` verified exact module imports, command parameter sets, Application
+  and System log metadata and filesystem drive discovery. The Pester XML reports
+  100 successes across eight required suites, with no skips. Vendor calls,
+  service paths and counter data in the suites use mocks. A gateway service
+  account and live tenant still need separate checks.
 - Live API rate limits, Direct Lake rendering, Activator delivery, OneLake writes,
   and FPM/Capacity Metrics live modes are not established by local tests.
 
@@ -145,8 +147,8 @@ For revision-specific evidence, review the pull request and the
 [workflow results](https://github.com/mattamundson/pbi-gateway-monitoring/actions).
 
 - [ ] Confirm all required hosted tests and lint pass on the reviewed revision.
-- [ ] Verify the pinned vendor imports and command parameter sets on native
-  Windows. Inspect the Pester XML for missing or skipped suites.
+- [x] Verify the pinned vendor imports and command parameter sets on hosted
+  Windows and inspect all eight suites in the Pester XML (revision above).
 - [ ] Before any migration, back up checkpoints and snapshot the source and
   destination. Rehearse schema changes, replay, reconciliation and rollback
   on an isolated copy. Compare keys and row counts, including duplicates.

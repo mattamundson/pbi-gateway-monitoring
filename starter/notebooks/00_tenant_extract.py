@@ -43,6 +43,7 @@ import os
 import time
 import datetime as dt
 from typing import Any
+from urllib.parse import unquote
 
 # -- Spark is optional at import time so the module is unit-testable off-cluster --
 try:
@@ -209,7 +210,9 @@ def extract_activity_events(token: str, since_days: int = 7) -> list[dict]:
         add_page(resp)
         seen_tokens = set()
         while resp.get("continuationToken") and not resp.get("lastResultSet", False):
-            continuation = resp["continuationToken"]
+            # Power BI returns a URL-escaped token. Decode once before requests
+            # encodes params. Literal '+' is token data, never a form space.
+            continuation = unquote(resp["continuationToken"], errors="strict")
             if continuation in seen_tokens:
                 raise RuntimeError("Activity Events repeated its continuation token")
             seen_tokens.add(continuation)
