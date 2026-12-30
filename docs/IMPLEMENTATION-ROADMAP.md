@@ -24,5 +24,4 @@ Sequencing:
 4. Evaluate operational and enterprise requirements before a release.
 
 No external/private AI-tool state is needed to regenerate this public checklist.
-A task marked local-tested is not complete in production. Live-gated and backlog
-items are intentional limits, not concealed completed features.
+See the generated task list for status definitions. Offline evidence is scoped to the documented fixtures. Independent operators must verify live behavior.

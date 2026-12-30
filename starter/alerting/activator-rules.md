@@ -88,12 +88,12 @@ Threshold was 3 minutes against a 5-minute collector interval -- it would fire o
 **Grouping:** per GatewayHostName
 
 > **This rule is disabled and will not fire.**  
-> roadmap T42 -- gold_predictions is not materialized. 02_anomaly_forecast.kql is a reference query that no scheduled job runs, so nothing writes min_forecast_free_gb. Re-enable when the forecast job lands.
+> roadmap T42 -- gold_predictions is not materialized. 05_spool_forecast.kql is a reference query that no scheduled job runs, so nothing writes min_forecast_free_gb. Re-enable when the forecast job lands.
 
 ```
 WHEN min_forecast_free_gb < 10
 
-Transition: fires when 2h forecast crosses floor (proactive, before exhaustion)
+Transition: fires when 30-minute forecast crosses floor (proactive, before exhaustion)
 ```
 
 **Action:** `notify` -> Teams

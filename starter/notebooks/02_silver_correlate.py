@@ -120,7 +120,7 @@ def build_silver_query_execution():
 
     keys = ["RequestId", "QueryTrackingId"]
     end = "QueryExecutionEndTimeUTC"
-    missing = set(keys + [end, "SpoolingTotalDataSize"]) - set(qe_df.columns)
+    missing = set(keys + [end, "SpoolingTotalDataSize", "Success"]) - set(qe_df.columns)
     if missing:
         raise ValueError(f"Missing required execution columns: {sorted(missing)}")
     invalid = (F.col(end).isNull() | F.col("RequestId").isNull() | (F.trim("RequestId") == "")
@@ -143,11 +143,10 @@ def build_silver_query_execution():
 
     # Resolve the latest version first. A malformed correction must not
     # resurrect an older valid version or dilute the Gold failure rate.
-    if "Success" in qe_dedup.columns:
-        eligible = qe_dedup.filter(F.col("Success").isNotNull())
-        if eligible.isEmpty() and not qe_dedup.isEmpty():
-            raise ValueError("All latest query outcomes are unknown. Preserve previous Silver.")
-        qe_dedup = eligible
+    eligible = qe_dedup.filter(F.col("Success").isNotNull())
+    if eligible.isEmpty() and not qe_dedup.isEmpty():
+        raise ValueError("All latest query outcomes are unknown. Preserve previous Silver.")
+    qe_dedup = eligible
 
     if qs_df is not None:
         missing = set(keys + ["QueryStartTimeUTC"]) - set(qs_df.columns)

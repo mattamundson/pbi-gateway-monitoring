@@ -8,9 +8,9 @@ Start with the [local demo](#run-locally), then follow one failed request throug
 
 PowerShell collectors stage data for a PySpark pipeline. Delta Lake stores query-level evidence, gateway history and five-minute error rates. The [Power BI report](starter/report/) and [alert rules](starter/alerting/) are integration artifacts for a Fabric pilot.
 
-**Validation scope.** The [engineering review](docs/ENGINEERING-REVIEW.md) covers Spark and Delta regressions with synthetic data. The [Windows job](https://github.com/mattamundson/pbi-gateway-monitoring/actions/runs/52457577186/job/162613628393) verified pinned module imports and ran 100 collector tests. Service calls in those tests use mocks. Production migration and live Fabric acceptance remain open. The [tenant findings](LIVE-TENANT-FINDINGS.md) describe earlier pilot observations. Live identity match rates remain unknown.
+**Validation scope.** The [engineering review](docs/ENGINEERING-REVIEW.md) covers Spark and Delta regressions with synthetic data. The [Windows job](https://github.com/mattamundson/pbi-gateway-monitoring/actions/runs/52574731408/job/162675774649) verified pinned module imports and ran 102 collector tests. Service calls in those tests use mocks. Production migration and live Fabric acceptance remain open. The [tenant findings](LIVE-TENANT-FINDINGS.md) describe earlier pilot observations. Live identity match rates remain unknown.
 
-For a second review path, run `python -S starter/operations/shadow.py simulate`. It exercises the seven enabled rule predicates against synthetic observations and prints the first simulated detection for each. Review the [offline acceptance guide](docs/OFFLINE-ACCEPTANCE.md), [50-task ledger](docs/TASKLIST.md) and [deployment gates](VALIDATED.md) before using real data.
+Run `python -S starter/operations/rehearsal.py` for a second review path. It splits seven rule scenarios across batches on 100 synthetic hosts. Expect 4,200 observations and exactly 700 alerts after replay. It also compares a rolling disk forecast with a reactive threshold. No action is dispatched. Review the [offline acceptance guide](docs/OFFLINE-ACCEPTANCE.md), [50-task ledger](docs/TASKLIST.md) and [deployment gates](VALIDATED.md) before using real data.
 
 ## Trace a failure
 

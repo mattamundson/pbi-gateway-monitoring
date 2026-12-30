@@ -291,6 +291,24 @@ class Shadow(unittest.TestCase):
         self.assertEqual(c.gold_gate([incomplete], {"a":2}), ([], [incomplete], ["a"]))
         self.assertEqual(c.gold_gate([a,b],dict(a=2,b=1,c=2)), ([a],[b],["b","c"]))
 
+    def test_fleet_batch_replay_and_rolling_forecast(self):
+        import rehearsal
+        result = rehearsal.run()
+        self.assertEqual((result["stored"], result["observations"]), (700, 4200))
+        self.assertEqual(result["spool"], dict(forecast_bin=75, reactive_bin=81, lead_minutes=30))
+        self.assertIsNone(rehearsal.compare_spool([30]*86)["forecast_bin"])
+        ramp = [90-i for i in range(86)]
+        ramp[70] = None
+        self.assertIsNone(rehearsal.compare_spool(ramp)["lead_minutes"])
+        rule = rehearsal.shadow.RULES["spool-disk-forecast-low"]
+        self.assertFalse(rule["enabled"])
+        self.assertIn("05_spool_forecast.kql", rule["source_object"])
+        self.assertIn("30-minute", rule["transition"])
+        self.assertEqual(rule["condition"], "min_forecast_free_gb < 10")
+        self.assertEqual(rehearsal.shadow.RULES["spool-disk-critical-remediate"]["condition"], "FreeSpacePct < 5")
+        changed = dict(rule, autonomous=not rule["autonomous"])
+        self.assertEqual(rehearsal.controls.drift([rule], [changed]), [rule["name"]])
+
     def test_stream_drift_forecast_and_inert_action_policy(self):
         for _ in range(2):
             c.stream(self.db, "a","cpu","evt",0,30)

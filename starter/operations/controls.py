@@ -115,7 +115,8 @@ def drift(expected, observed):
             if r["name"] in values:
                 raise ValueError("duplicate rule")
             values[r["name"]] = (r.get("enabled", True), r["source_table"], r["condition"],
-                                 r.get("grouping"), r.get("transition"), r.get("tier"), r["action"])
+                                 r.get("grouping"), r.get("transition"), r.get("tier"), r["action"],
+                                 r.get("autonomous"), r.get("source_object"))
         return values
     a, b = normalized(expected), normalized(observed)
     return sorted(key for key in a.keys() | b.keys() if a.get(key) != b.get(key))

@@ -269,7 +269,13 @@ class GatewayRegressionTests(unittest.TestCase):
         at = datetime(2026, 7, 2, 10)
         schema = "RequestId string, QueryTrackingId string, QueryExecutionEndTimeUTC timestamp, SpoolingTotalDataSize long"
         row = ("req", "id", at, 0)
-        for bad in [(None, "id", at, 0), ("req", " ", at, 0), ("req", "id", at, 5)]:
+        sparse = self.spark.createDataFrame([row], schema)
+        with patch.object(silver, "read_bronze", side_effect=[sparse, None]):
+            with self.assertRaisesRegex(ValueError, "Success"):
+                silver.build_silver_query_execution()
+        schema += ", Success boolean"
+        row = (*row, True)
+        for bad in [(None, "id", at, 0, True), ("req", " ", at, 0, True), ("req", "id", at, 5, True)]:
             with self.subTest(bad=bad):
                 self.write_table("bronze_query_execution", [row, bad], schema)
                 with self.assertRaises(ValueError):
@@ -279,6 +285,11 @@ class GatewayRegressionTests(unittest.TestCase):
                          "RequestId string, QueryTrackingId string, QueryStartTimeUTC timestamp")
         silver.build_silver_query_execution()
         self.assertEqual([r.artifact_id for r in self.read_table("silver_query_execution").collect()], [None])
+        correction = ("req", "id", at + timedelta(seconds=1), 0, None)
+        self.write_table("bronze_query_execution", [row, correction], schema)
+        with self.assertRaisesRegex(ValueError, "unknown"):
+            silver.build_silver_query_execution()
+        self.assertTrue(self.read_table("silver_query_execution").first().Success)
 
     def test_network_correlation_keeps_both_tracking_ids(self):
         silver = load_notebook("02_silver_correlate.py", "regression_silver_network")
