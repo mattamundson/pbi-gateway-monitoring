@@ -31,6 +31,10 @@ def connect(path=":memory:"):
       fired_at_utc INTEGER NOT NULL, condition_values TEXT NOT NULL,
       verdict TEXT DEFAULT 'pending' CHECK(verdict IN ('pending','TP','FP')),
       resolution_notes TEXT, incident_id TEXT UNIQUE);
+    CREATE TABLE IF NOT EXISTS observations(
+      rule_name TEXT, entity_key TEXT, observed INTEGER, payload TEXT NOT NULL,
+      policy TEXT NOT NULL, streak INTEGER NOT NULL, alert_id TEXT,
+      PRIMARY KEY(rule_name, entity_key, observed));
     CREATE TABLE IF NOT EXISTS incidents(
       id TEXT PRIMARY KEY, rule_name TEXT NOT NULL, entity_key TEXT NOT NULL,
       observed_at_utc INTEGER NOT NULL, source_ref TEXT NOT NULL);
@@ -44,13 +48,17 @@ def connect(path=":memory:"):
 
 
 def fire(db, rule, entity, timestamp, values):
+    with db:
+        return _fire(db, rule, entity, timestamp, values)
+
+
+def _fire(db, rule, entity, timestamp, values):
     key = hashlib.sha256(json.dumps([rule, entity, timestamp]).encode()).hexdigest()
     payload = json.dumps(values, sort_keys=True, allow_nan=False)
-    with db:
-        db.execute("INSERT OR IGNORE INTO gold_alert_log VALUES(?,?,?,?,?,'pending',NULL,NULL)",
-                   (key, rule, entity, timestamp, payload))
-        if db.execute("SELECT condition_values FROM gold_alert_log WHERE alert_id=?", (key,)).fetchone()[0] != payload:
-            raise ValueError("conflicting event replay")
+    db.execute("INSERT OR IGNORE INTO gold_alert_log VALUES(?,?,?,?,?,'pending',NULL,NULL)",
+               (key, rule, entity, timestamp, payload))
+    if db.execute("SELECT condition_values FROM gold_alert_log WHERE alert_id=?", (key,)).fetchone()[0] != payload:
+        raise ValueError("conflicting event replay")
     return key
 
 
@@ -102,25 +110,73 @@ def score(db, rule, start, end, *, complete=False):
                 human_action_review=eligible and precision["lower"] >= .98)
 
 
+def _validate_values(expected, values):
+    if not isinstance(values, dict) or values.keys() != expected.keys():
+        raise ValueError("invalid observation columns")
+    for name, example in expected.items():
+        value = values[name]
+        if name == "heartbeat_age_minutes" and value is None:
+            continue
+        if isinstance(example, str):
+            valid = isinstance(value, str) and bool(value.strip())
+        else:
+            valid = (type(value) in (int, float) and math.isfinite(value) and value >= 0
+                     and ("pct" not in name.lower() or value <= 100)
+                     and (name != "query_count_5min" or type(value) is int))
+        if not valid:
+            raise ValueError(f"invalid observation value for {name}")
+
+
 def replay(db, rule, entity, samples, cadence):
-    """A missing observation interrupts consecutive evidence. Times are UTC epoch seconds."""
+    """Commit an ordered batch atomically. Exact overlaps replay the original decisions."""
+    if (rule not in CASES or not RULES[rule].get("enabled", True)
+            or type(cadence) is not int or cadence <= 0 or not isinstance(entity, str) or not entity.strip()):
+        raise ValueError("invalid entity, rule or cadence")
     healthy, _ = CASES[rule]
-    if cadence <= 0 or not RULES[rule].get("enabled", True):
-        raise ValueError("invalid cadence or disabled rule")
-    # Only repository-controlled predicates and column names enter the SQL text.
+    threshold = DEBOUNCE.get(rule, 1)
+    policy = json.dumps([RULES[rule]["condition"], threshold, cadence])
     sql = "SELECT (" + RULES[rule]["condition"] + ") FROM (SELECT " + ", ".join(
         "? AS " + k for k in healthy) + ")"
-    previous, consecutive, emitted = None, 0, []
-    for timestamp, values in samples:
-        if set(values) != set(healthy) or (previous is not None and timestamp <= previous):
-            raise ValueError("invalid observation shape or order")
-        if previous is not None and timestamp - previous != cadence:
-            consecutive = 0
-        previous = timestamp
-        matches = db.execute(sql, [values[k] for k in healthy]).fetchone()[0]
-        consecutive = consecutive + 1 if matches else 0
-        if consecutive == DEBOUNCE.get(rule, 1):
-            emitted.append((timestamp, fire(db, rule, entity, timestamp, values)))
+    emitted, previous = [], None
+    db.execute("SAVEPOINT replay_batch")
+    try:
+        tail = db.execute("""SELECT observed,streak,policy FROM observations
+                             WHERE rule_name=? AND entity_key=? ORDER BY observed DESC LIMIT 1""",
+                          (rule,entity)).fetchone()
+        if tail and tail["policy"] != policy:
+            raise ValueError("policy changed, use a separate evaluation ledger")
+        last, streak = (tail["observed"],tail["streak"]) if tail else (None,0)
+        for timestamp, values in samples:
+            if type(timestamp) is not int or (previous is not None and timestamp <= previous):
+                raise ValueError("observations must be strictly ordered UTC seconds")
+            previous = timestamp
+            _validate_values(healthy, values)
+            payload = json.dumps(values, sort_keys=True, allow_nan=False)
+            if last is not None and timestamp <= last:
+                seen = db.execute("""SELECT payload,alert_id FROM observations
+                                     WHERE rule_name=? AND entity_key=? AND observed=?""",
+                                  (rule,entity,timestamp)).fetchone()
+                if not seen or seen["payload"] != payload:
+                    raise ValueError("late or conflicting observation requires a separate replay")
+                if seen["alert_id"]:
+                    emitted.append((timestamp,seen["alert_id"]))
+                continue
+            if last is None or timestamp-last != cadence:
+                streak = 0
+            matches = db.execute(sql, [values[k] for k in healthy]).fetchone()[0]
+            streak = streak+1 if matches else 0
+            key = None
+            if streak == threshold:
+                key = _fire(db, rule, entity, timestamp, values)
+                emitted.append((timestamp,key))
+            db.execute("INSERT INTO observations VALUES (?,?,?,?,?,?,?)",
+                       (rule,entity,timestamp,payload,policy,streak,key))
+            last = timestamp
+    except BaseException:
+        db.execute("ROLLBACK TO replay_batch")
+        raise
+    finally:
+        db.execute("RELEASE replay_batch")
     return emitted
 
 

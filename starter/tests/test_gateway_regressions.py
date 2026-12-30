@@ -166,7 +166,7 @@ class GatewayRegressionTests(unittest.TestCase):
             project_v1(old.selectExpr("*", "1 AS EventKey"))
 
     def test_pipeline_log_preserves_failure_and_success(self):
-        from gateway_bronze_lib import pipeline_run
+        from gateway_bronze_lib import pipeline_run, heartbeat_snapshot
         path = str(self.root / "run_log")
         with patch.dict(os.environ, {"GATEWAYMON_RUN_LOG": path}):
             with self.assertRaisesRegex(ValueError, "fixture"):
@@ -174,7 +174,11 @@ class GatewayRegressionTests(unittest.TestCase):
                     raise ValueError("fixture")
             with pipeline_run(self.spark, "bronze", FORMAT):
                 pass
-        rows = self.spark.read.format(FORMAT).load(path).collect()
+        log = self.spark.read.format(FORMAT).load(path)
+        snapshot = heartbeat_snapshot(log)
+        self.assertEqual(set(snapshot["success"]), {"bronze"})
+        self.assertGreater(snapshot["success"]["bronze"], 0)
+        rows = log.collect()
         self.assertCountEqual([r.status for r in rows], ["running","running","success","failed"])
         self.assertEqual(len({r.run_id for r in rows}), 2)
         self.assertTrue(all((r.ended_at is None) == (r.status == "running") for r in rows))
@@ -500,11 +504,13 @@ class GatewayRegressionTests(unittest.TestCase):
         payload = {"SourceFileName":"log.csv", "LogType":"QueryExecution", "GatewayHostName":"host-a",
                    "CollectedAtUtc":"2026-07-02T10:02:00Z",
                    "RawCsvContent":"RequestId,QueryTrackingId,GatewayObjectId,QueryExecutionEndTimeUTC,QueryExecutionDuration(ms),Success\nr,t,gw,2026-07-02T10:00:00,10,true\n"}
-        (landing / "gateway_logs_one.json").write_text(json.dumps([payload]))
+        (landing / "gateway_logs_one.json").write_text(json.dumps([payload, payload]))
+        (landing / "gateway_logs_two.json").write_text(json.dumps([dict(payload, GatewayHostName="host-b")]))
         bronze.ingest_gateway_logs()
         bronze.ingest_gateway_logs()
-        rows = self.read_table("bronze_query_execution").collect()
-        self.assertEqual(len(rows), 1)
+        rows = self.read_table("bronze_query_execution").orderBy("_gateway_host").collect()
+        self.assertEqual([r._gateway_host for r in rows], ["host-a", "host-a", "host-b"])
+        self.assertEqual(len({r._landing_file_id for r in rows}), 2)
         self.assertEqual((rows[0]._gateway_host, rows[0].QueryExecutionDuration, rows[0].Success), ("host-a",10,True))
         self.assertIsNone(rows[0].ErrorMessage)
         self.assertEqual(rows[0]._cast_errors, [])

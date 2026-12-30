@@ -322,11 +322,15 @@ def _typed_timestamp(frame, name):
 
 def _record_invalid_outcomes(frame):
     """Persist a minimal reject index before the source checkpoint is committed."""
-    required = {"RequestId", "QueryTrackingId", "QueryExecutionEndTimeUTC", "Success"}
-    if missing := required - set(frame.columns):
-        raise ValueError(f"Missing execution columns: {sorted(missing)}")
-    rejects = (frame.where(F.col("Success").isNull())
-               .select("_landing_file_id", "RequestId", "QueryTrackingId", "QueryExecutionEndTimeUTC")
+    # The raw reader supports historical, sparse CSV layouts. Preserve the
+    # raw schema and add typed placeholders only in the reject projection.
+    def optional(name, dtype):
+        return (F.col(name) if name in frame.columns else F.lit(None)).cast(dtype).alias(name)
+
+    outcome = F.col("Success") if "Success" in frame.columns else F.lit(None)
+    rejects = (frame.where(outcome.isNull())
+               .select("_landing_file_id", optional("RequestId", "string"),
+                       optional("QueryTrackingId", "string"), optional("QueryExecutionEndTimeUTC", "timestamp"))
                .withColumn("reason", F.lit("missing_outcome")))
     _write_bronze_delta(rejects, "bronze_query_quarantine", [])
 
@@ -379,13 +383,18 @@ def ingest_gateway_logs():
     if landing_df is None:
         return
 
-    if landing_df.rdd.isEmpty():
-        print("[INFO] No new gateway log records to ingest")
-        return
+    # Keep every envelope for one source transaction together. Splitting
+    # a file across writes could checkpoint it before all its rows arrive.
+    from itertools import groupby
+    ordered = (landing_df.repartition("_landing_file_id").sortWithinPartitions("_landing_file_id")
+               .toLocalIterator())
+    for file_id, rows in groupby(ordered, key=lambda r: r["_landing_file_id"]):
+        if file_id is None:
+            raise ValueError("gateway log is missing file provenance")
+        _ingest_gateway_file(rows)
 
-    rows = landing_df.collect()
-    print(f"[INFO] Found {len(rows)} staged file records")
 
+def _ingest_gateway_file(rows):
     # Separate by log type
     qe_records = []  # QueryExecution
     qs_records = []  # QueryStart

@@ -51,7 +51,7 @@ Expect exit codes 0 and 2 for the two watchdog commands. Run outside the monitor
 
 The harness evaluates the seven enabled JSON predicates with SQLite. It exercises healthy, breached, sustained and recovered states. The refresh case represents gateway query errors and does not force a service refresh. A first-sample detection at time zero means the first supplied observation breached. It says nothing about notification latency.
 
-For an isolated shadow ledger, use `replay` with one JSON batch per complete entity timeline. UTC timestamps and cadence are integer seconds. Replays require the same evidence. A gap interrupts debounce. Do not split a continuous episode into separate invocations because replay state starts afresh.
+For an isolated shadow ledger, use `replay` with one JSON batch per complete entity timeline. UTC timestamps and cadence are integer seconds. Replays require the same evidence. A gap interrupts debounce. Consecutive breaches persist across invocations in the same ledger. Exact overlaps return the original decision. A malformed batch rolls back as a unit. Use a separate ledger for a changed cadence, revised predicate or late correction. Rebuild old ledgers from the original observations before resuming because prior alerts alone do not establish the streak.
 
 ```json
 {"rule":"gateway-offline","entity":"node-a","cadence":300,"samples":[

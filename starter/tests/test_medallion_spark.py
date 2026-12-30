@@ -611,6 +611,10 @@ check(bronze.ingest_gateway_logs_via_lib(), "Direct CSV ingest recognized both g
 ingested = spark.read.parquet(bronze.BRONZE_PATH + "/bronze_query_execution")
 check({(r.RequestId, r.GatewayObjectId) for r in ingested.collect()} == {("a", "one"), ("b", "two")},
       "Reordered source headers preserve request and gateway identities")
+rejects = spark.read.parquet(bronze.BRONZE_PATH + "/bronze_query_quarantine")
+check(sorted((r.RequestId, r.QueryTrackingId, r.reason) for r in rejects.collect()) ==
+      [("a", None, "missing_outcome"), ("b", None, "missing_outcome")],
+      "sparse CSV schemas retain both source rows and index unknown outcomes")
 drift = spark.read.parquet(bronze.BRONZE_PATH + "/bronze_schema_warnings").collect()
 check(len(drift) == 2 and any(r.added_columns == "NewField" and "DataSource" in r.missing_columns
                               for r in drift), "Added and missing source fields persist before normalization")
