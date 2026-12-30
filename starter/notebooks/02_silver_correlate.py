@@ -141,6 +141,14 @@ def build_silver_query_execution():
     qe_dedup = (latest.withColumn("_rn", F.row_number().over(Window.partitionBy(*keys).orderBy(*order)))
                 .filter("_rn = 1").drop("_rn"))
 
+    # Resolve the latest version first. A malformed correction must not
+    # resurrect an older valid version or dilute the Gold failure rate.
+    if "Success" in qe_dedup.columns:
+        eligible = qe_dedup.filter(F.col("Success").isNotNull())
+        if eligible.isEmpty() and not qe_dedup.isEmpty():
+            raise ValueError("All latest query outcomes are unknown. Preserve previous Silver.")
+        qe_dedup = eligible
+
     if qs_df is not None:
         missing = set(keys + ["QueryStartTimeUTC"]) - set(qs_df.columns)
         if missing:
@@ -154,11 +162,18 @@ def build_silver_query_execution():
             "RequestId", "QueryTrackingId", "QueryStartTimeUTC", "EvaluationContext",
             "artifact_id", "artifact_type",
         )
-        qs_rank = Window.partitionBy("RequestId", "QueryTrackingId").orderBy(
-            F.col("QueryStartTimeUTC").desc_nulls_last(),
-            F.col("artifact_id").asc_nulls_last(), F.col("artifact_type").asc_nulls_last(),
-            F.col("EvaluationContext").asc_nulls_last())
-        qs_select = qs_select.withColumn("_rank", F.row_number().over(qs_rank)).filter(F.col("_rank") == 1).drop("_rank")
+        # Lexical ordering is reproducible, but cannot establish which
+        # artifact actually initiated the request. Reject conflicting ties.
+        qs_rank = Window.partitionBy(*keys).orderBy(F.col("QueryStartTimeUTC").desc_nulls_last())
+        latest_start = (qs_select.withColumn("_rank", F.dense_rank().over(qs_rank))
+                        .filter("_rank = 1").drop("_rank"))
+        identities = latest_start.select(*keys, "artifact_id", "artifact_type").distinct()
+        if identities.groupBy(*keys).count().where("count > 1").take(1):
+            raise ValueError("Conflicting query starts share the latest time and execution key")
+        qs_select = latest_start.groupBy(*keys).agg(
+            F.max("QueryStartTimeUTC").alias("QueryStartTimeUTC"),
+            F.min("artifact_id").alias("artifact_id"), F.min("artifact_type").alias("artifact_type"),
+            F.min("EvaluationContext").alias("EvaluationContext"))
         silver_qe = qe_dedup.join(qs_select, on=["RequestId", "QueryTrackingId"], how="left")
     else:
         silver_qe = qe_dedup.withColumn(
