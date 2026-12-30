@@ -2,15 +2,8 @@
 # =============================================================================
 # 01_config_auth.py  |  Label: [Reconstructed-from-transcript — Unverified, Amo-gated]
 #
-# HELPERS ONLY. This notebook defines functions + config and RUNS NOTHING at import
-# (%run) time. The earlier working copy had stray bottom-of-cell execution lines
-# (`access_token = get_access_token(); ingest_workspace_assets()`) that made every
-# `%run` throw NameError — deliberately omitted here.
-#
-# Canonical pipeline is the Fabric-native medallion in ../notebooks/. See this folder's
-# README.md, ../../docs/session-logs/2026-07-02-databricks-first-pivot.md, DECISIONS D10.
-# NOT verified. Reference plumbing only.
-# =============================================================================
+# Shared reference helpers. No workload starts at import time.
+# See README.md for the scope of the offline fixtures and the live integration gaps.
 
 # COMMAND ----------
 
@@ -120,10 +113,9 @@ def bronze_envelope(entity_type, payload_obj, source_name):
 def insert_raw_api_payload(table, entity_type, payload_obj, source_name):
     """Append one raw-payload row to bronze.<table> (schema-on-read; parsed in silver)."""
     rec = bronze_envelope(entity_type, payload_obj, source_name)
-    df = spark.createDataFrame([rec]).withColumn(  # noqa: F821
-        "ingestion_ts", F.current_timestamp()
-    )
-    df.write.mode("append").saveAsTable(f"{BRONZE}.{table}")
+    schema = "ingestion_ts timestamp, entity_type string, source_file string, payload string"
+    df = spark.createDataFrame([rec], schema).withColumn("ingestion_ts", F.current_timestamp())  # noqa: F821
+    df.write.format("delta").mode("append").saveAsTable(f"{BRONZE}.{table}")
 
 
 # COMMAND ----------
@@ -159,3 +151,42 @@ def ensure_catalog():
     spark.sql(f"CREATE CATALOG IF NOT EXISTS {CATALOG}")  # noqa: F821
     for schema in (BRONZE, SILVER, GOLD):
         spark.sql(f"CREATE SCHEMA IF NOT EXISTS {schema}")  # noqa: F821
+
+
+# COMMAND ----------
+
+def run_diagnostic(name, collect):
+    """Retain usable raw responses but never report an incomplete crawl as healthy."""
+    ensure_catalog()
+    log_job_run(name, "START")
+    incomplete = 0
+    try:
+        token = get_access_token()
+
+        def read(path, table, entity, *, require_id=False, limit=None):
+            nonlocal incomplete
+            status, body = pbi_get_resilient(token, path)
+            items = body.get("value") if isinstance(body, dict) else None
+            if (status != 200 or not isinstance(items, list)
+                    or any(not isinstance(row, dict) for row in items)
+                    or any(body.get(key) for key in ("@odata.nextLink", "odata.nextLink", "nextLink",
+                                                     "continuationToken", "continuationUri"))
+                    or (limit is not None and len(items) >= limit)
+                    or (require_id and any(not isinstance(row.get("id"), str)
+                                           or not row["id"].strip() for row in items))):
+                incomplete += 1
+                return []
+            insert_raw_api_payload(table, entity, body, "myorg/" + path)
+            return items
+
+        collect(read)
+    except Exception as exc:
+        try:
+            log_job_run(name, "FAILED", type(exc).__name__)
+        except Exception:
+            print("Job audit unavailable")
+        raise
+    if incomplete:
+        log_job_run(name, "FAILED", f"incomplete={incomplete}")
+        raise RuntimeError(f"{name} incomplete")
+    log_job_run(name, "END", "ok")

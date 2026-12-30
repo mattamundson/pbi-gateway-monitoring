@@ -42,6 +42,17 @@ class TenantDeltaChain(unittest.TestCase):
             spark = configure_spark_with_delta_pip(builder).getOrCreate()
             spark.sparkContext.setLogLevel("ERROR")
             try:
+                # Offline Databricks reference adapter. Never request a service token.
+                from unittest.mock import patch
+                from types import ModuleType
+                with patch.dict(sys.modules, {"requests": ModuleType("requests")}):
+                    ref = load_notebook("../databricks/01_config_auth.py", "reference_adapter")
+                ref.spark, ref.BRONZE = spark, "default"
+                ref.insert_raw_api_payload("raw_groups", "groups", {"value": []}, "fixture")
+                raw = spark.table("default.raw_groups")
+                self.assertEqual(dict(raw.dtypes)["ingestion_ts"], "timestamp")
+                self.assertEqual(raw.where("ingestion_ts IS NOT NULL AND entity_type = 'groups'").count(), 1)
+                self.assertEqual(raw.first().source_file, "fixture")
                 bridge = load_notebook("04_capacity_bridge.py", "regression_capacity_bridge")
                 self.assertEqual(bridge.run({}), 60)
                 self.assertEqual(spark.table("gold_capacities").count(), 60)

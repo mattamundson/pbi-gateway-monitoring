@@ -10,6 +10,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 QUICK = (
     "starter/tests/test_operations.py",
+    "starter/tests/test_reference_ingest.py",
     "scripts/render_tasklist.py --check",
     "starter/tests/test_tasklist.py",
     "starter/tests/test_report_contract.py",

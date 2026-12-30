@@ -39,6 +39,7 @@ jobs:
           python-version: '3.12'
 
       - run: python -S starter/tests/test_operations.py
+      - run: python -S starter/tests/test_reference_ingest.py
       - run: python -S starter/operations/inventory.py > declared.cdx.json
       - uses: actions/upload-artifact@v7
         with:
