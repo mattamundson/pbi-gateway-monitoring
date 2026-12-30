@@ -9,7 +9,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 LEDGER = REPO / "docs" / "roadmap_tasks.json"
 OUTPUT = REPO / "docs" / "TASKLIST.md"
-STATUSES = {"backlog", "partial", "local-tested", "live-gated"}
+STATUSES = {"verified-complete", "offline-verified", "partial", "externally-blocked",
+            "human-review", "deferred", "superseded"}
 
 
 def render(ledger: Path) -> str:
@@ -28,9 +29,13 @@ def render(ledger: Path) -> str:
            "> `python scripts/render_tasklist.py`. The historical project roadmap is",
            "> not the portfolio graduation gate; see [Engineering review](ENGINEERING-REVIEW.md).", "",
            "See [offline acceptance](OFFLINE-ACCEPTANCE.md) and [release gates](../VALIDATED.md).", "",
-           "**local-tested** means scoped offline evidence. **partial** means",
-           "further implementation or validation. **live-gated** requires separate",
-           "environment or human evidence. **backlog** has no implementation claim.", "",
+           "**verified-complete** meets the task’s stated repository acceptance test.",
+           "**offline-verified** passes a bounded fixture or reference check.",
+           "**partial** has outstanding implementation or integration work.",
+           "**externally-blocked** needs an environment or independent observation.",
+           "**human-review** needs an operator decision or sign-off.",
+           "**deferred** has an explicit trigger. **superseded** requires replacement evidence.", "",
+           "These are separate categories. Passing offline tests does not certify deployment.", "",
            "| Status | Tasks |", "|---|---:|"]
     for status in sorted(STATUSES):
         out.append(f"| {status} | {sum(t['status'] == status for t in tasks)} |")

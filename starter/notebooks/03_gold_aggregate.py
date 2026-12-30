@@ -109,14 +109,8 @@ def build_gold_gateway_health(as_of=None):
         # Latest inventory observation and last LIVE observation are separate
         # concepts. Keep offline/never-live nodes; future observations cannot
         # affect a historical as-of snapshot.
-        order = Window.partitionBy("GatewayObjectId").orderBy(
-            F.col("CollectedAtUTC").desc(), F.col("Status").asc_nulls_last(),
-            F.col("GatewayClusterName").asc_nulls_last(), F.col("GatewayNodeName").asc_nulls_last(),
-            F.col("Version").asc_nulls_last())
-        latest = (eligible.withColumn("_rank", F.row_number().over(order))
-                  .filter(F.col("_rank") == 1)
-                  .select("GatewayObjectId", "GatewayClusterName", "GatewayNodeName",
-                          F.col("Status").alias("status_current"), "Version", "CollectedAtUTC"))
+        latest = (_latest_inventory(eligible, ["Status", "GatewayClusterName", "GatewayNodeName", "Version"])
+                  .withColumnRenamed("Status", "status_current"))
         live = eligible.groupBy("GatewayObjectId").agg(
             F.max(F.when(F.col("Status") == "Live", F.col("CollectedAtUTC"))).alias("last_heartbeat_utc"))
         heartbeat = latest.join(live, "GatewayObjectId").withColumn(

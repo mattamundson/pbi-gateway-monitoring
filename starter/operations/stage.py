@@ -1,6 +1,8 @@
 """Drain closed collector files into an immutable local landing directory."""
 import argparse
 import csv
+from datetime import datetime, timedelta
+import io
 import hashlib
 import json
 import os
@@ -27,6 +29,18 @@ def validate(name, data):
             raise ValueError("missing envelope")
     for row in rows:
         validate_envelope(kind, row)
+        timestamp = datetime.fromisoformat(row["CollectedAtUtc"].replace("Z", "+00:00")
+                                           if isinstance(row["CollectedAtUtc"], str) else "")
+        if timestamp.utcoffset() != timedelta(0):
+            raise ValueError("expected UTC collection time")
+        for field in ("NicMetrics", "Events", "RefreshRecords"):
+            if field in ENVELOPES[kind] and any(not isinstance(item, dict) for item in row[field]):
+                raise ValueError("expected an array of records")
+        if kind == "gateway_logs":
+            reader = csv.reader(io.StringIO(row["RawCsvContent"].lstrip("\ufeff"), newline=""), strict=True)
+            width = len(next(reader))
+            if any(fields and len(fields) != width for fields in reader):
+                raise ValueError("inconsistent CSV width")
 
 
 def identity(data):

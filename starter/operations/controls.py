@@ -29,6 +29,15 @@ def missed(db, layers, now, interval=300):
         raise ValueError("interval must be positive")
     last = dict(db.execute("""SELECT layer, max(ended_at) FROM _pipeline_run_log
                               WHERE status='success' GROUP BY layer"""))
+    return stale_layers({"version": 1, "success": last}, layers, now, interval)
+
+
+def stale_layers(snapshot, layers, now, interval=300):
+    if interval <= 0 or not isinstance(snapshot, dict) or snapshot.get("version") != 1:
+        raise ValueError("invalid interval or snapshot format")
+    last = snapshot.get("success")
+    if not isinstance(last, dict) or any(type(t) is not int or t < 0 for t in last.values()):
+        raise ValueError("invalid success times")
     return [layer for layer in layers if layer not in last or
             not 0 <= now - last[layer] < 3*interval]
 
@@ -106,7 +115,8 @@ def drift(expected, observed):
             if r["name"] in values:
                 raise ValueError("duplicate rule")
             values[r["name"]] = (r.get("enabled", True), r["source_table"], r["condition"],
-                                 r.get("grouping"), r.get("transition"), r.get("tier"), r["action"])
+                                 r.get("grouping"), r.get("transition"), r.get("tier"), r["action"],
+                                 r.get("autonomous"), r.get("source_object"))
         return values
     a, b = normalized(expected), normalized(observed)
     return sorted(key for key in a.keys() | b.keys() if a.get(key) != b.get(key))

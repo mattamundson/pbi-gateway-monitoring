@@ -37,7 +37,7 @@ python starter/operations/watchdog.py gateway-ops.sqlite absent
 python starter/operations/shadow.py --db gateway-ops.sqlite pending
 ```
 
-Expect exit codes 0 and 2 for the two watchdog commands. Run outside the monitored scheduler in a pilot. Route nonzero exit or failure of the watchdog itself to the monitoring owner via a separate channel. The reference check uses only successful completions, fails on unknown layers or future clocks and goes stale after three missed intervals. A live heartbeat export, independent scheduler and notification route are still required.
+Expect exit codes 0 and 2 for the two watchdog commands. Run outside the monitored scheduler in a pilot. Route nonzero exit or failure of the watchdog itself to the monitoring owner via a separate channel. The reference check uses only successful completions, fails on unknown layers or future clocks and goes stale after three missed intervals. For the Spark path, serialize `heartbeat_snapshot(spark.read.format("delta").load(path))` from `gateway_bronze_lib` as JSON. Publish it atomically to the observer and run `python -S starter/operations/watchdog.py heartbeat.json bronze silver gold`. The snapshot contains only version and last successful epoch seconds by layer. Exit 3 means unreadable or invalid input. A live transfer, independent scheduler and notification route are still required.
 
 | Control | Proposed objective | Evidence and response |
 |---|---|---|
@@ -51,7 +51,7 @@ Expect exit codes 0 and 2 for the two watchdog commands. Run outside the monitor
 
 The harness evaluates the seven enabled JSON predicates with SQLite. It exercises healthy, breached, sustained and recovered states. The refresh case represents gateway query errors and does not force a service refresh. A first-sample detection at time zero means the first supplied observation breached. It says nothing about notification latency.
 
-For an isolated shadow ledger, use `replay` with one JSON batch per complete entity timeline. UTC timestamps and cadence are integer seconds. Replays require the same evidence. A gap interrupts debounce. Do not split a continuous episode into separate invocations because replay state starts afresh.
+For an isolated shadow ledger, use `replay` with one ordered batch at a time for a single entity and rule. UTC timestamps and cadence are integer seconds. Replays require the same evidence. A gap interrupts debounce. Consecutive breaches persist across invocations in the same ledger. Exact overlaps return the original decision. A malformed batch rolls back as a unit. Use a separate ledger for a changed cadence, revised predicate or late correction. Rebuild old ledgers from the original observations before resuming because prior alerts alone do not establish the streak.
 
 ```json
 {"rule":"gateway-offline","entity":"node-a","cadence":300,"samples":[
@@ -89,6 +89,19 @@ Use the named read-only diagnostic in a restricted SQL endpoint. Restrict result
 | Spool forecast | Missing bins, recent trend | Run [forecast](../starter/kql/05_spool_forecast.kql) | Compare against observed exhaustion with storage owner. | Critical disk |
 
 On-call owner ____ · independent monitor route ____ · gateway escalation ____ · data owner ____ · rollback approver ____.
+
+## Fleet replay and prediction
+
+Run from the repository root with Python 3.12.
+
+```sh
+python -S starter/operations/rehearsal.py
+python -S starter/operations/rehearsal.py --compare starter/alerting/activator-rules.json
+```
+
+The first command uses an isolated in-memory database. Each of 100 hosts supplies six observations for each of seven enabled rules. A batch boundary interrupts the breach. A second pass replays all observations. Expect 4,200 observations, 700 stored alerts and 100 per rule. The second command is a self-comparison control. Substitute a reviewed export in the repository format. A changed rule returns exit 1. Raw Activator exports need conversion.
+
+The synthetic disk holds 200 GiB and starts with 90 GiB free. It loses 1 GiB per five-minute bin. At each step the linear fit uses only 72 completed observations. At bin 75 the next six bins first project below 10 GiB. At bin 81 observed free space first falls below 5%. This 30-minute lead is specific to a noiseless ramp. Flat and incomplete histories serve as negative controls. The disabled forecast rule stays disabled. This exercise measures neither Kusto accuracy nor live notification latency.
 
 ## Streaming and explanation
 

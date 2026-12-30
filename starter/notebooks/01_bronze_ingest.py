@@ -297,13 +297,42 @@ def ingest_gateway_logs_via_lib():
             frame = _with_file_provenance(frame, group)
             if frame.isEmpty():
                 continue
+            if log_type == "QueryExecution":
+                _record_invalid_outcomes(frame)
             if timestamp in frame.columns:
-                frame = frame.withColumn(timestamp, F.to_timestamp(timestamp))
+                if log_type == "QueryStart":
+                    frame = _typed_timestamp(frame, timestamp)
                 frame = add_partition_date(frame, timestamp)
             _write_bronze_delta(frame, table, ["_partition_date"] if timestamp in frame.columns else [])
             handled_any = True
 
     return handled_any
+
+
+def _typed_timestamp(frame, name):
+    """Retain nonblank invalid time diagnostics even with ANSI enabled."""
+    if "_cast_errors" not in frame.columns:
+        frame = frame.withColumn("_cast_errors", F.array().cast("array<string>"))
+    parsed = F.expr(f"try_cast(`{name}` as timestamp)")
+    invalid = (F.trim(F.col(name)) != "") & parsed.isNull()
+    return (frame.withColumn("_cast_errors", F.when(invalid,
+             F.array_union("_cast_errors", F.array(F.lit(name)))).otherwise(F.col("_cast_errors")))
+            .withColumn(name, parsed))
+
+
+def _record_invalid_outcomes(frame):
+    """Persist a minimal reject index before the source checkpoint is committed."""
+    # The raw reader supports historical, sparse CSV layouts. Preserve the
+    # raw schema and add typed placeholders only in the reject projection.
+    def optional(name, dtype):
+        return (F.col(name) if name in frame.columns else F.lit(None)).cast(dtype).alias(name)
+
+    outcome = F.col("Success") if "Success" in frame.columns else F.lit(None)
+    rejects = (frame.where(outcome.isNull())
+               .select("_landing_file_id", optional("RequestId", "string"),
+                       optional("QueryTrackingId", "string"), optional("QueryExecutionEndTimeUTC", "timestamp"))
+               .withColumn("reason", F.lit("missing_outcome")))
+    _write_bronze_delta(rejects, "bronze_query_quarantine", [])
 
 
 def _gateway_envelope_frame(records, contract):
@@ -354,13 +383,18 @@ def ingest_gateway_logs():
     if landing_df is None:
         return
 
-    if landing_df.rdd.isEmpty():
-        print("[INFO] No new gateway log records to ingest")
-        return
+    # Keep every envelope for one source transaction together. Splitting
+    # a file across writes could checkpoint it before all its rows arrive.
+    from itertools import groupby
+    ordered = (landing_df.repartition("_landing_file_id").sortWithinPartitions("_landing_file_id")
+               .toLocalIterator())
+    for file_id, rows in groupby(ordered, key=lambda r: r["_landing_file_id"]):
+        if file_id is None:
+            raise ValueError("gateway log is missing file provenance")
+        _ingest_gateway_file(rows)
 
-    rows = landing_df.collect()
-    print(f"[INFO] Found {len(rows)} staged file records")
 
+def _ingest_gateway_file(rows):
     # Separate by log type
     qe_records = []  # QueryExecution
     qs_records = []  # QueryStart
@@ -424,21 +458,25 @@ def ingest_gateway_logs():
                 record["_landing_file_id"] = row["_landing_file_id"]
             sc_records.extend(parsed)
         elif log_type == "QueryAggregation":
-            agg_records.extend(
-                [{"_raw": raw_csv, "_source_file": source_file, "_host": host}]
-            )
+            agg_records.append((row["_landing_file_id"], source_file, host, str(collected), raw_csv))
 
     print(
         f"[INFO] Parsed: QE={len(qe_records)}, QS={len(qs_records)}, SC={len(sc_records)}, Agg={len(agg_records)}"
     )
 
     # ── Write QueryExecution Bronze Delta ──────────────────────────────────
+    if agg_records:
+        archive = spark.createDataFrame(agg_records, "_landing_file_id string, SourceFileName string, "
+                                        "GatewayHostName string, CollectedAtUtc string, RawCsvContent string")
+        _write_bronze_delta(archive, "bronze_query_aggregation", [])
+
     if qe_records:
         qe_df = _gateway_envelope_frame(qe_records, QUERY_EXECUTION_KNOWN_COLS)
         # Cast timestamp columns explicitly (Spark accepts ISO8601 strings)
         for ts_col in ["QueryExecutionEndTimeUTC", "DataProcessingEndTimeUTC"]:
             if ts_col in qe_df.columns:
-                qe_df = qe_df.withColumn(ts_col, F.to_timestamp(F.col(ts_col)))
+                qe_df = _typed_timestamp(qe_df, ts_col)
+        _record_invalid_outcomes(qe_df)
         qe_df = add_partition_date(qe_df, "QueryExecutionEndTimeUTC")
 
         _write_bronze_delta(
@@ -450,9 +488,7 @@ def ingest_gateway_logs():
     if qs_records:
         qs_df = _gateway_envelope_frame(qs_records, QUERY_START_KNOWN_COLS)
         if "QueryStartTimeUTC" in qs_df.columns:
-            qs_df = qs_df.withColumn(
-                "QueryStartTimeUTC", F.to_timestamp(F.col("QueryStartTimeUTC"))
-            )
+            qs_df = _typed_timestamp(qs_df, "QueryStartTimeUTC")
         qs_df = add_artifact_identity(qs_df).withColumnRenamed("artifact_kind", "artifact_type")
         qs_df = add_partition_date(qs_df, "QueryStartTimeUTC")
         _write_bronze_delta(
@@ -463,9 +499,7 @@ def ingest_gateway_logs():
     if sc_records:
         sc_df = _gateway_envelope_frame(sc_records, SYSTEM_COUNTER_KNOWN_COLS)
         if "CounterTimeUTC" in sc_df.columns:
-            sc_df = sc_df.withColumn(
-                "CounterTimeUTC", F.to_timestamp(F.col("CounterTimeUTC"))
-            )
+            sc_df = _typed_timestamp(sc_df, "CounterTimeUTC")
         sc_df = add_partition_date(sc_df, "CounterTimeUTC")
         _write_bronze_delta(
             sc_df, "bronze_system_counter", partition_cols=["_partition_date"]

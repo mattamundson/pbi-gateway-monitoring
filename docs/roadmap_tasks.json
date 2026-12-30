@@ -28,14 +28,14 @@
       "title": "Convert bronze to MERGE; define and document natural keys",
       "size": "M",
       "status": "partial",
-      "evidence": "Six-hour replay and immutable file identities preserve legitimate duplicates. Overlapping snapshots and legacy rebaseline require source-specific handling."
+      "evidence": "[Table contracts](ENGINEERING-REVIEW.md#data-contracts) and immutable file transactions preserve duplicate observations during replay. Row-level MERGE would conflate repeated samples. Overlap across distinct files and legacy rebaseline remain source-specific."
     },
     {
       "id": "T3",
       "phase": 0,
       "title": "Fix the credential-drift rule; add semantic validation so this class cannot recur",
       "size": "S",
-      "status": "local-tested",
+      "status": "offline-verified",
       "evidence": "Rule condition validator and datasource observation regression; actual Activator delivery not verified."
     },
     {
@@ -43,7 +43,7 @@
       "phase": 0,
       "title": "Reconcile the alert specification into one source of truth",
       "size": "S",
-      "status": "local-tested",
+      "status": "verified-complete",
       "evidence": "Generated rule documentation sync check."
     },
     {
@@ -51,7 +51,7 @@
       "phase": 0,
       "title": "Implement real SCD2 on `gold_dim_gateway`",
       "size": "M",
-      "status": "local-tested",
+      "status": "verified-complete",
       "evidence": "Local SCD2 integration/replay test."
     },
     {
@@ -59,7 +59,7 @@
       "phase": 0,
       "title": "Implement the Activity-Events attribution fallback",
       "size": "L",
-      "status": "local-tested",
+      "status": "offline-verified",
       "evidence": "Delta and Parquet test direct precedence, unique nearest nonmock dataset within 60 seconds on the same request, ties and missing evidence. Live coverage unknown."
     },
     {
@@ -67,7 +67,7 @@
       "phase": 0,
       "title": "Materialize schema-drift warnings to a queryable table",
       "size": "S",
-      "status": "local-tested",
+      "status": "verified-complete",
       "evidence": "Header-only drift persisted and replay regression."
     },
     {
@@ -75,7 +75,7 @@
       "phase": 0,
       "title": "Stop silently swallowing table-read failures",
       "size": "S",
-      "status": "local-tested",
+      "status": "verified-complete",
       "evidence": "Read failure classification and missing-input checks."
     },
     {
@@ -83,7 +83,7 @@
       "phase": 0,
       "title": "Collapse the duplicated parsers and fix the false test coverage",
       "size": "M",
-      "status": "local-tested",
+      "status": "offline-verified",
       "evidence": "The Bronze notebook uses shared parsing, casting, identity and mashup helpers. Raw Spark CSV and JSON envelopes retain distinct input readers."
     },
     {
@@ -99,15 +99,15 @@
       "phase": 1,
       "title": "Pester suite for all seven collectors + bring them into CI lint scope",
       "size": "L",
-      "status": "local-tested",
-      "evidence": "All seven collectors covered. [Windows](https://github.com/mattamundson/pbi-gateway-monitoring/actions/runs/52457577186/job/162613628393) passed 100 tests in eight suites with pinned imports. [Lint](https://github.com/mattamundson/pbi-gateway-monitoring/actions/runs/52457577248) passed."
+      "status": "verified-complete",
+      "evidence": "All seven collectors covered. [Hosted Windows](https://github.com/mattamundson/pbi-gateway-monitoring/actions/runs/52574731408/job/162675774649) passed 102 tests with no skips. [Lint](https://github.com/mattamundson/pbi-gateway-monitoring/actions/runs/52457577248) covers collectors."
     },
     {
       "id": "T12",
       "phase": 1,
       "title": "Cover the fifteen untested bronze ingest functions",
       "size": "L",
-      "status": "local-tested",
+      "status": "offline-verified",
       "evidence": "Runtime call coverage for Bronze ingest entry points plus Delta tenant and capacity fixtures. Optional unmapped FPM gateway import fails explicitly."
     },
     {
@@ -116,14 +116,14 @@
       "title": "Pipeline run log + heartbeat + external dead-man's switch",
       "size": "M",
       "status": "partial",
-      "evidence": "Optional gateway layer attempt log, SQLite row counts and standalone monitor exit tests. External heartbeat export, scheduling and notification unverified."
+      "evidence": "Spark attempts and heartbeat_snapshot feed a JSON contract. Standalone watchdog checks SQLite and JSON, including stale, future and malformed clocks. External transport, schedule and notifications pending."
     },
     {
       "id": "T14",
       "phase": 1,
       "title": "Validate the Activator rule set — schema and semantics",
       "size": "M",
-      "status": "local-tested",
+      "status": "offline-verified",
       "evidence": "Rule schema/vocabulary validation and negative-control suite; live transitions remain unverified."
     },
     {
@@ -131,7 +131,7 @@
       "phase": 1,
       "title": "Validate the KQL assets",
       "size": "M",
-      "status": "local-tested",
+      "status": "offline-verified",
       "evidence": "Kusto.Language parses six assets against declared tables in CI and rejects a misspelled column. Eventhouse execution unverified."
     },
     {
@@ -139,8 +139,8 @@
       "phase": 1,
       "title": "Contract tests on the collector→parser boundary",
       "size": "M",
-      "status": "local-tested",
-      "evidence": "Shared envelope and header contracts, all collector output families, Spark rejection of renamed CSV and network fields. No vendor capture attestation."
+      "status": "offline-verified",
+      "evidence": "All collector families, quoted multiline CSV, malformed widths, UTC, drift and Spark rejection cases. Vendor captures still need approval."
     },
     {
       "id": "T17",
@@ -148,14 +148,14 @@
       "title": "Data-quality gates at each medallion layer",
       "size": "L",
       "status": "partial",
-      "evidence": "Offline layer policy tests and Spark grain controls. Persistent quality quarantine, historical baselines and production alert routing pending."
+      "evidence": "Spark indexes unknown outcomes in bronze_query_quarantine and rejects conflicting latest ties. Synthetic layer policy tests cover volume and bounds. Integrated historical baseline and Gold quarantine routing remain open."
     },
     {
       "id": "T18",
       "phase": 1,
       "title": "Golden-snapshot and property-based regression protection",
       "size": "M",
-      "status": "local-tested",
+      "status": "offline-verified",
       "evidence": "Exact seed-42 Spark snapshot plus randomized null, ordering and duplicate checks. Fleet population CV and hourly sample CV are distinct."
     },
     {
@@ -163,7 +163,7 @@
       "phase": 2,
       "title": "Pre-pilot capacity and state audit",
       "size": "S",
-      "status": "live-gated",
+      "status": "externally-blocked",
       "evidence": "Capacity, region, cost, provisioning and stop checklist in VALIDATED.md. No resources requested."
     },
     {
@@ -171,7 +171,7 @@
       "phase": 2,
       "title": "Execute Track A — measure the flagship match rate",
       "size": "M",
-      "status": "live-gated",
+      "status": "externally-blocked",
       "evidence": "Rate script returns overall and workload counts plus misses. Requires scoped gateway input and Workspace Monitoring."
     },
     {
@@ -187,7 +187,7 @@
       "phase": 2,
       "title": "Execute Track B and close the U-matrix",
       "size": "M",
-      "status": "live-gated",
+      "status": "externally-blocked",
       "evidence": "Pilot guide links the validation matrix. Requires observed host, tenant, version and SKU evidence."
     },
     {
@@ -196,22 +196,22 @@
       "title": "Fault-injection harness",
       "size": "L",
       "status": "partial",
-      "evidence": "Seven synthetic rule scenarios include six fault families and recovery. No active fault induction or measured service latency."
+      "evidence": "Seven isolated predicates and 100-host batch replay exercise faults and recovery. No active injection or measured service latency."
     },
     {
       "id": "T24",
       "phase": 3,
       "title": "Alert log and operator verdict intake",
       "size": "M",
-      "status": "local-tested",
-      "evidence": "SQLite gold_alert_log, idempotent replay, pending queue and CLI verdict intake with one-to-one independent incident links. Activator ingestion pending."
+      "status": "offline-verified",
+      "evidence": "Durable SQLite observations preserve consecutive breaches across restarts. Exact overlap is idempotent and invalid batches roll back. Independent incident links and verdict intake tested. Activator ingestion pending."
     },
     {
       "id": "T25",
       "phase": 3,
       "title": "Day-0 calibration",
       "size": "M",
-      "status": "live-gated",
+      "status": "externally-blocked",
       "evidence": "Per-host p1, p50, p90 and p99 tested offline. Tenant baseline and threshold approval require observations."
     },
     {
@@ -219,7 +219,7 @@
       "phase": 3,
       "title": "Shadow-mode operation",
       "size": "L",
-      "status": "live-gated",
+      "status": "externally-blocked",
       "evidence": "Shadow ledger and 24-hour review checks available. No elapsed pilot window or independent coverage sign-off."
     },
     {
@@ -227,7 +227,7 @@
       "phase": 3,
       "title": "Precision/recall analysis and threshold tuning",
       "size": "M",
-      "status": "local-tested",
+      "status": "offline-verified",
       "evidence": "Per-rule Wilson intervals and missed incidents tested including no evidence and pending reviews. No tenant performance claim."
     },
     {
@@ -235,7 +235,7 @@
       "phase": 3,
       "title": "Canary promotion",
       "size": "S",
-      "status": "live-gated",
+      "status": "human-review",
       "evidence": "Conservative review gate tested. Requires independent completeness review, sufficient real evidence and an authorized canary."
     },
     {
@@ -259,7 +259,7 @@
       "phase": 4,
       "title": "Fleet-shaped configuration",
       "size": "M",
-      "status": "local-tested",
+      "status": "offline-verified",
       "evidence": "Fleet defaults, overrides and unique host aliases. Real Spark aggregation across 100 synthetic nodes in ten equally named clusters."
     },
     {
@@ -299,7 +299,7 @@
       "phase": 4,
       "title": "SLOs, error budget, and runbook restructure",
       "size": "M",
-      "status": "local-tested",
+      "status": "offline-verified",
       "evidence": "Offline SLO calculations, error budget and incident runbook for all nine rules. Live monitoring needs independent receipts."
     },
     {
@@ -323,7 +323,7 @@
       "phase": 5,
       "title": "Human validation gates",
       "size": "M",
-      "status": "live-gated",
+      "status": "human-review",
       "evidence": "Human gates in VALIDATED.md need Desktop, role-based test users, query traces and sign-off."
     },
     {
@@ -340,7 +340,7 @@
       "title": "Activator rules as code",
       "size": "M",
       "status": "partial",
-      "evidence": "Versioned predicates, documentation sync and drift comparison tested. No deployed Activator export or synchronization."
+      "evidence": "rehearsal.py --compare checks normalized rule JSON. Native Activator export, authorization and scheduled drift review pending."
     },
     {
       "id": "T42",
@@ -348,15 +348,15 @@
       "title": "Native KQL anomaly detection and forecasting, scheduled",
       "size": "M",
       "status": "partial",
-      "evidence": "CPU and spool KQL analyzed, linear forecast reference tested. Scheduling, live output and lead-time measurements pending."
+      "evidence": "05_spool_forecast.kql defines six five-minute bins. Offline rolling linear reference leads the synthetic reactive breach by 30 minutes. No live job, measured accuracy or prediction table."
     },
     {
       "id": "T43",
       "phase": 7,
       "title": "Escalate to multivariate only if the univariate approach under-detects",
       "size": "L",
-      "status": "live-gated",
-      "evidence": "Conditional experiment deferred until measured univariate misses justify a multivariate model."
+      "status": "deferred",
+      "evidence": "Revisit multivariate modeling only after measured univariate misses justify the added complexity."
     },
     {
       "id": "T44",
@@ -387,7 +387,7 @@
       "phase": 9,
       "title": "Autonomy safety validation",
       "size": "M",
-      "status": "live-gated",
+      "status": "externally-blocked",
       "evidence": "Synthetic stop checks exercise 1,000 proposals. Full shadow, independent verification and supervised game day remain."
     },
     {
@@ -403,8 +403,8 @@
       "phase": 10,
       "title": "v1.0.0 release",
       "size": "S",
-      "status": "live-gated",
-      "evidence": "Unreleased development snapshot. No v1 tag, compatibility certification or published release."
+      "status": "human-review",
+      "evidence": "Release owner must review live compatibility, migration, rollback evidence and version scope. No v1 tag or published release."
     },
     {
       "id": "T50",

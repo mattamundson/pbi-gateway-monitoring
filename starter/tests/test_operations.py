@@ -32,6 +32,33 @@ class Handoff(unittest.TestCase):
         self.waits = []
         return stage.drain(self.root, self.sink, node, now=lambda: now, sleep=self.waits.append)
 
+    def test_source_validates_entire_csv_and_utc_clock(self):
+        header = "RequestId,QueryTrackingId,QueryExecutionEndTimeUTC\n"
+        def send(csv, **changes):
+            stage.validate("gateway_logs_1.json", json.dumps(dict(self.payload, RawCsvContent=csv, **changes)).encode())
+        send(header)
+        send(header + '"r\nx",t,2026-12-01T00:00:00Z\n')
+        for broken in ('"open,t,2026', 'r,t', 'r,t,2026,extra'):
+            with self.assertRaises((stage.csv.Error, ValueError)):
+                send(header + broken)
+        for bad in ("bogus", "2026-12-01T00:00:00", "2026-12-01T00:00:00-03:00"):
+            with self.assertRaises(ValueError):
+                send(header, CollectedAtUtc=bad)
+        with self.assertRaises(ValueError):
+            stage.validate("event_log_1.json", json.dumps(dict(self.common, Events=[None])).encode())
+
+    def test_external_watchdog_consumes_snapshot_without_spark(self):
+        import subprocess
+        import time
+        path = self.root / "heartbeat.json"
+        def status(raw):
+            path.write_text(raw)
+            return subprocess.run([sys.executable, "-S", str(ROOT / "operations/watchdog.py"),
+                                   str(path), "bronze"], capture_output=True).returncode
+        for value, expected in [(int(time.time()), 0), (0, 2), (int(time.time()) + 3600, 2), ("1", 3)]:
+            self.assertEqual(status(json.dumps({"version": 1, "success": {"bronze": value}})), expected)
+        self.assertEqual(status("{"), 3)
+
     def test_contract_export_and_rename(self):
         self.assertEqual(json.loads((ROOT / "schemas/bronze_contract.json").read_text()),
                          dict(common=["CollectedAtUtc"], headers=lib.REQUIRED_HEADERS, envelopes=lib.ENVELOPES))
@@ -140,6 +167,38 @@ class Shadow(unittest.TestCase):
         new = [{"k":1,"added":True},{"k":None},{"k":2}]
         self.assertEqual(fleet.reconcile(old,new,["k"]), {"missing":1,"extra":1})
 
+    def test_resume_and_transactional_replay(self):
+        rule = "network-saturation"
+        base, bad = sh.CASES[rule]
+        with TemporaryDirectory() as folder:
+            path = str(Path(folder)/"shadow.sqlite")
+            db = sh.connect(path)
+            self.assertEqual(sh.replay(db,rule,"host",[(0,bad),(300,bad)],300), [])
+            db.close()
+            db = sh.connect(path)
+            try:
+                out = sh.replay(db,rule,"host",[(300,bad),(600,bad)],300)
+                self.assertEqual([t for t,_ in out],[600])
+                self.assertEqual(sh.replay(db,rule,"host",[(600,bad)],300),out)
+                self.assertEqual(sh.replay(db,rule,"host",[(900,bad)],300),[])
+                for samples in [[(600,base)],[(150,bad)],[(1200,base),(1200,bad)]]:
+                    with self.assertRaises(ValueError):
+                        sh.replay(db,rule,"host",samples,300)
+                self.assertEqual(db.execute("SELECT count(*) FROM observations").fetchone()[0],4)
+                self.assertEqual(db.execute("SELECT count(*) FROM gold_alert_log").fetchone()[0],1)
+            finally:
+                db.close()
+
+    def test_invalid_batch_cannot_publish_a_prefix(self):
+        rule = "error-rate-spike"
+        base, delta = sh.CASES[rule]
+        for invalid in ["1", True, float("nan"), float("inf"), -1, 101, None]:
+            with self.assertRaises(ValueError):
+                sh.replay(self.db, rule, "x", [(0,base|delta),(300,dict(base,error_rate_pct=invalid))],300)
+            self.assertEqual(self.db.execute("SELECT count(*) FROM gold_alert_log").fetchone()[0],0)
+        self.assertEqual(len(sh.replay(self.db,"gateway-offline","x",
+            [(0,dict(status_current="Offline",heartbeat_age_minutes=None))],300)),1)
+
     def test_rules_and_replay(self):
         first = sh.simulate(self.db)
         self.assertEqual(first, sh.simulate(self.db))
@@ -231,6 +290,24 @@ class Shadow(unittest.TestCase):
         incomplete = dict(a, errors=None)
         self.assertEqual(c.gold_gate([incomplete], {"a":2}), ([], [incomplete], ["a"]))
         self.assertEqual(c.gold_gate([a,b],dict(a=2,b=1,c=2)), ([a],[b],["b","c"]))
+
+    def test_fleet_batch_replay_and_rolling_forecast(self):
+        import rehearsal
+        result = rehearsal.run()
+        self.assertEqual((result["stored"], result["observations"]), (700, 4200))
+        self.assertEqual(result["spool"], dict(forecast_bin=75, reactive_bin=81, lead_minutes=30))
+        self.assertIsNone(rehearsal.compare_spool([30]*86)["forecast_bin"])
+        ramp = [90-i for i in range(86)]
+        ramp[70] = None
+        self.assertIsNone(rehearsal.compare_spool(ramp)["lead_minutes"])
+        rule = rehearsal.shadow.RULES["spool-disk-forecast-low"]
+        self.assertFalse(rule["enabled"])
+        self.assertIn("05_spool_forecast.kql", rule["source_object"])
+        self.assertIn("30-minute", rule["transition"])
+        self.assertEqual(rule["condition"], "min_forecast_free_gb < 10")
+        self.assertEqual(rehearsal.shadow.RULES["spool-disk-critical-remediate"]["condition"], "FreeSpacePct < 5")
+        changed = dict(rule, autonomous=not rule["autonomous"])
+        self.assertEqual(rehearsal.controls.drift([rule], [changed]), [rule["name"]])
 
     def test_stream_drift_forecast_and_inert_action_policy(self):
         for _ in range(2):

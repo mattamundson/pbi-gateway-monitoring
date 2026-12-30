@@ -166,7 +166,7 @@ class GatewayRegressionTests(unittest.TestCase):
             project_v1(old.selectExpr("*", "1 AS EventKey"))
 
     def test_pipeline_log_preserves_failure_and_success(self):
-        from gateway_bronze_lib import pipeline_run
+        from gateway_bronze_lib import pipeline_run, heartbeat_snapshot
         path = str(self.root / "run_log")
         with patch.dict(os.environ, {"GATEWAYMON_RUN_LOG": path}):
             with self.assertRaisesRegex(ValueError, "fixture"):
@@ -174,7 +174,11 @@ class GatewayRegressionTests(unittest.TestCase):
                     raise ValueError("fixture")
             with pipeline_run(self.spark, "bronze", FORMAT):
                 pass
-        rows = self.spark.read.format(FORMAT).load(path).collect()
+        log = self.spark.read.format(FORMAT).load(path)
+        snapshot = heartbeat_snapshot(log)
+        self.assertEqual(set(snapshot["success"]), {"bronze"})
+        self.assertGreater(snapshot["success"]["bronze"], 0)
+        rows = log.collect()
         self.assertCountEqual([r.status for r in rows], ["running","running","success","failed"])
         self.assertEqual(len({r.run_id for r in rows}), 2)
         self.assertTrue(all((r.ended_at is None) == (r.status == "running") for r in rows))
@@ -265,7 +269,13 @@ class GatewayRegressionTests(unittest.TestCase):
         at = datetime(2026, 7, 2, 10)
         schema = "RequestId string, QueryTrackingId string, QueryExecutionEndTimeUTC timestamp, SpoolingTotalDataSize long"
         row = ("req", "id", at, 0)
-        for bad in [(None, "id", at, 0), ("req", " ", at, 0), ("req", "id", at, 5)]:
+        sparse = self.spark.createDataFrame([row], schema)
+        with patch.object(silver, "read_bronze", side_effect=[sparse, None]):
+            with self.assertRaisesRegex(ValueError, "Success"):
+                silver.build_silver_query_execution()
+        schema += ", Success boolean"
+        row = (*row, True)
+        for bad in [(None, "id", at, 0, True), ("req", " ", at, 0, True), ("req", "id", at, 5, True)]:
             with self.subTest(bad=bad):
                 self.write_table("bronze_query_execution", [row, bad], schema)
                 with self.assertRaises(ValueError):
@@ -275,6 +285,11 @@ class GatewayRegressionTests(unittest.TestCase):
                          "RequestId string, QueryTrackingId string, QueryStartTimeUTC timestamp")
         silver.build_silver_query_execution()
         self.assertEqual([r.artifact_id for r in self.read_table("silver_query_execution").collect()], [None])
+        correction = ("req", "id", at + timedelta(seconds=1), 0, None)
+        self.write_table("bronze_query_execution", [row, correction], schema)
+        with self.assertRaisesRegex(ValueError, "unknown"):
+            silver.build_silver_query_execution()
+        self.assertTrue(self.read_table("silver_query_execution").first().Success)
 
     def test_network_correlation_keeps_both_tracking_ids(self):
         silver = load_notebook("02_silver_correlate.py", "regression_silver_network")
@@ -407,6 +422,57 @@ class GatewayRegressionTests(unittest.TestCase):
         self.assertEqual({r.EventKey for r in rows}, {None, "a" * 64})
         self.assertEqual(next(r.EventRecordId for r in rows if r.EventKey), 9000000001)
 
+    def test_conflicting_latest_start_cannot_choose_an_artifact_by_name(self):
+        silver = load_notebook("02_silver_correlate.py", "ambiguous_start")
+        at = self.seed_failed_queries()
+        self.read_table("silver_query_execution").drop("artifact_id").write.format(FORMAT).save(
+            str(self.root / "Tables/bronze_query_execution"))
+        schema = "RequestId string, QueryTrackingId string, QueryStartTimeUTC timestamp, artifact_id string"
+        same = ("req","track-a",at,"a")
+        self.write_table("bronze_query_start", [same,same,("req","track-a",at,"z")], schema)
+        with self.assertRaisesRegex(ValueError,"Conflicting query starts"):
+            silver.build_silver_query_execution()
+        self.assertEqual(self.read_table("silver_query_execution").count(), 2)
+        self.write_table("bronze_query_start", [same,same,("req","track-a",at-timedelta(seconds=1),"z")], schema)
+        silver.build_silver_query_execution()
+        self.assertEqual(self.read_table("silver_query_execution").where("artifact_id='a'").count(),1)
+
+    def test_invalid_outcome_is_quarantined_and_does_not_lower_gold_rate(self):
+        bronze = load_notebook("01_bronze_ingest.py", "actual_bronze")
+        silver = load_notebook("02_silver_correlate.py", "actual_silver")
+        gold = load_notebook("03_gold_aggregate.py", "actual_gold")
+        landing = self.root / "landing"
+        landing.mkdir()
+        bronze.LANDING_PATH = str(landing)
+        header = "RequestId,QueryTrackingId,GatewayObjectId,QueryExecutionEndTimeUTC,QueryExecutionDuration(ms),Success,SpoolingTotalDataSize(bytes)\n"
+        (landing / "QueryExecutionReport-errors.csv").write_text(header +
+            "r,t,gw,2026-07-02T10:00:00,10,false,0\nr,u,gw,2026-07-02T10:01:00,11,unknown,0\n")
+        for _ in range(2):
+            bronze.ingest_gateway_logs_via_lib()
+        self.assertEqual(self.read_table("bronze_query_execution").count(),2)
+        quality = self.read_table("bronze_query_quarantine").collect()
+        self.assertEqual([(r.QueryTrackingId, r.reason) for r in quality], [("u","missing_outcome")])
+        silver.build_silver_query_execution()
+        self.assertEqual(self.read_table("silver_query_execution").count(),1)
+        gold.build_gold_query_windows(as_of=datetime(2026,7,2,10,5))
+        self.assertEqual(self.read_table("gold_gateway_query_windows").first().error_rate_pct,100.0)
+
+    def test_gateway_envelope_audit_and_timestamp_errors(self):
+        import json
+        bronze = load_notebook("01_bronze_ingest.py", "agg_archive")
+        landing = self.root / "landing"
+        landing.mkdir()
+        bronze.LANDING_PATH = str(landing)
+        sample = dict(GatewayHostName="node", CollectedAtUtc="2026-07-02T10:00:00Z", SourceFileName="one.log")
+        rows = [dict(sample, LogType="QueryAggregation", RawCsvContent="group,count\na,2\n"),
+                dict(sample, LogType="SystemCounter", RawCsvContent="GatewayObjectId,CounterTimeUTC\ngw,broken\n")]
+        (landing / "gateway_logs_mix.json").write_text(json.dumps(rows))
+        for _ in range(2):
+            bronze.ingest_gateway_logs()
+        archive = self.read_table("bronze_query_aggregation").collect()
+        self.assertEqual([r.RawCsvContent for r in archive], ["group,count\na,2\n"])
+        self.assertEqual(self.read_table("bronze_system_counter").first()._cast_errors,["CounterTimeUTC"])
+
     def test_query_start_join_matches_tracking_id(self):
         silver = load_notebook("02_silver_correlate.py", "regression_qs_grain")
         at = self.seed_failed_queries()
@@ -449,11 +515,13 @@ class GatewayRegressionTests(unittest.TestCase):
         payload = {"SourceFileName":"log.csv", "LogType":"QueryExecution", "GatewayHostName":"host-a",
                    "CollectedAtUtc":"2026-07-02T10:02:00Z",
                    "RawCsvContent":"RequestId,QueryTrackingId,GatewayObjectId,QueryExecutionEndTimeUTC,QueryExecutionDuration(ms),Success\nr,t,gw,2026-07-02T10:00:00,10,true\n"}
-        (landing / "gateway_logs_one.json").write_text(json.dumps([payload]))
+        (landing / "gateway_logs_one.json").write_text(json.dumps([payload, payload]))
+        (landing / "gateway_logs_two.json").write_text(json.dumps([dict(payload, GatewayHostName="host-b")]))
         bronze.ingest_gateway_logs()
         bronze.ingest_gateway_logs()
-        rows = self.read_table("bronze_query_execution").collect()
-        self.assertEqual(len(rows), 1)
+        rows = self.read_table("bronze_query_execution").orderBy("_gateway_host").collect()
+        self.assertEqual([r._gateway_host for r in rows], ["host-a", "host-a", "host-b"])
+        self.assertEqual(len({r._landing_file_id for r in rows}), 2)
         self.assertEqual((rows[0]._gateway_host, rows[0].QueryExecutionDuration, rows[0].Success), ("host-a",10,True))
         self.assertIsNone(rows[0].ErrorMessage)
         self.assertEqual(rows[0]._cast_errors, [])
@@ -461,6 +529,15 @@ class GatewayRegressionTests(unittest.TestCase):
         (landing / "gateway_logs_typo.json").write_text(json.dumps([payload]))
         with self.assertRaisesRegex(ValueError, "header"):
             bronze.ingest_gateway_logs()
+
+    def test_health_rejects_contradictory_latest_inventory(self):
+        gold = load_notebook("03_gold_aggregate.py", "inventory_conflict")
+        at = datetime(2026, 7, 2, 10)
+        self.write_table("bronze_gateway_inventory",
+                         [("a", "cluster", "host", "1", status, at) for status in ("Offline","Live")],
+                         "GatewayObjectId string, GatewayClusterName string, GatewayNodeName string, Version string, Status string, CollectedAtUTC timestamp")
+        with self.assertRaisesRegex(ValueError, "conflicting latest"):
+            gold.build_gold_gateway_health(as_of=at)
 
     def test_gateway_health_uses_latest_eligible_spool_observation(self):
         gold = load_notebook("03_gold_aggregate.py", "regression_spool_asof")

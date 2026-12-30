@@ -29,11 +29,11 @@
       "name": "spool-disk-forecast-low",
       "tier": 1,
       "pain": "#9 disk spooler surprises (proactive)",
-      "source_object": "series_decompose_forecast output (see kql/02_anomaly_forecast.kql)",
+      "source_object": "series_decompose_forecast output (see kql/05_spool_forecast.kql)",
       "source_table": "gold_predictions",
       "condition": "min_forecast_free_gb < 10",
       "grouping": "per GatewayHostName",
-      "transition": "fires when 2h forecast crosses floor (proactive, before exhaustion)",
+      "transition": "fires when 30-minute forecast crosses floor (proactive, before exhaustion)",
       "action": {
         "type": "notify",
         "channels": ["Teams"],
@@ -41,7 +41,7 @@
       },
       "autonomous": true,
       "enabled": false,
-      "blocked_by": "roadmap T42 -- gold_predictions is not materialized. 02_anomaly_forecast.kql is a reference query that no scheduled job runs, so nothing writes min_forecast_free_gb. Re-enable when the forecast job lands.",
+      "blocked_by": "roadmap T42 -- gold_predictions is not materialized. 05_spool_forecast.kql is a reference query that no scheduled job runs, so nothing writes min_forecast_free_gb. Re-enable when the forecast job lands.",
       "_fixed": "Was enabled while pointing at a table nothing writes -- it appeared live on the board and could never fire. Now honestly disabled with the unblocking condition recorded."
     },
     {

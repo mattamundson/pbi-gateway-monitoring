@@ -571,3 +571,12 @@ def pipeline_run(spark, layer, fmt, run_id=None):
         raise
     else:
         append("success")
+
+
+def heartbeat_snapshot(run_log):
+    """Export only successful layer times, in UTC epoch seconds, for a separate observer."""
+    from pyspark.sql import functions as F
+    rows = (run_log.where((F.col("status") == "success") & F.col("ended_at").isNotNull())
+            .where(F.col("layer").isin("bronze", "silver", "gold"))
+            .groupBy("layer").agg(F.max("ended_at").cast("long").alias("last_success")))
+    return {"version": 1, "success": {r.layer: r.last_success for r in rows.collect()}}
