@@ -1,47 +1,23 @@
-# `starter/databricks/` — Databricks-first ingestion (RECONSTRUCTED, UNVERIFIED)
+# Optional Databricks ingestion diagnostics
 
-> **Status: `[Reconstructed-from-transcript — Unverified, Amo-gated on admin-API grant]`**
->
-> These notebooks are **not** the canonical pipeline. The canonical, locally-verified
-> line is the Fabric-native medallion in `../notebooks/` (`01_bronze_ingest.py` →
-> `02_silver_correlate.py` → `03_gold_aggregate.py`), tested by `../tests/`. **Do not
-> treat anything here as proven.** It is reference plumbing reconstructed from the
-> 2026-07-02 working session so the design isn't lost — see the full record in
-> `../../docs/session-logs/2026-07-02-databricks-first-pivot.md` and `DECISIONS.md` **D10**.
+Use the [Fabric-native notebooks](../notebooks/) for the gateway pipeline. This separate reference path explores Power BI REST collection with Databricks and Unity Catalog. The July 2026 session notes describe a previous experiment. The current tenant permissions, endpoint support and managed runtime remain unverified.
 
-## What this is
+## What runs
 
-An alternative compute path that runs the ingestion on **Azure Databricks** (Unity
-Catalog) instead of Fabric Spark, landing raw **Power BI REST API** payloads into a
-bronze/silver/gold medallion. It was explored because the Fabric *trial* Spark pool
-throttled; it is kept as an **optional production-compute backend**, not a requirement
-(the local `pbi-spark` harness already validates the Fabric-native transforms with no
-tenant — see `../tests/test_medallion_spark.py`).
+| Notebook | Purpose | Execution |
+|---|---|---|
+| [01_config_auth.py](01_config_auth.py) | Shared client, audit and raw Delta writer | Defines helpers only |
+| [02_ingest_workspace_api.py](02_ingest_workspace_api.py) | Workspaces, datasets, refresh history and data sources | Runs the diagnostic after loading the helpers |
+| [03_ingest_admin_api.py](03_ingest_admin_api.py) | Candidate administrative sources | Runs the diagnostic after loading the helpers |
 
-## Files
+The two entry points can create a catalog, schemas and tables and call real services when run in a configured workspace. Do not run them as a demo. Review the target identifiers, permitted sources, service identity, secret scope, data retention and capacity with the environment owner first. Control access to raw payloads and path-level audit records separately from reports.
 
-| File | Role |
-|---|---|
-| `01_config_auth.py` | **Helpers only** — OAuth client-credentials token, resilient REST GET, `bronze_envelope`, raw-payload insert, API/job audit logging, Unity Catalog bootstrap. Defines functions; runs nothing on `%run`. |
-| `02_ingest_workspace_api.py` | **User-scope** ingestion (`myorg/groups`, datasets, refreshes, datasources) → `bronze.raw_*`. This path WORKED in-session. |
-| `03_ingest_admin_api.py` | **Admin-scope** ingestion (`myorg/admin/*`). **BLOCKED:** the SPN lacks tenant-admin API rights → `401` / 0 rows. Kept as a diagnostic harness. |
+## Reading the audit
 
-## The blocker (Amo-gated)
+Catalog setup precedes the first job log. A setup failure can occur before a job marker exists. After setup, a diagnostic records START. Empty `value` arrays are valid responses. A malformed collection, missing traversal ID, non-200 response, explicit continuation or full 5,000-row administrative groups page makes the diagnostic incomplete. Independent requests continue where possible. The run records FAILED and raises instead of reporting success. A runtime exception is re-raised after attempting to record its class without the payload.
 
-`03_ingest_admin_api.py` returns 0 rows because the service principal
-`sp-gatewaymon-dbx-dev` cannot call the Power BI **admin** APIs. A **tenant admin**
-must either:
-1. Power BI admin portal → Tenant settings → **"Allow service principals to use
-   read-only admin APIs"** → enable + add the SPN's security group; **or**
-2. Grant the SPN `Tenant.Read.All` (application) with admin consent.
+END with detail `ok` describes the requests inspected by this diagnostic. It cannot prove tenant completeness. The reference adapter does not follow pagination or detect every service-side truncation. It appends one envelope for each accepted response, so partial runs can leave rows and retries can append duplicates. Do not promote these tables as authoritative snapshots. A production implementation needs scoped pagination, run-to-row lineage, reconciliation and an idempotent publish policy.
 
-Until then, build silver **workspace-ingestion-first** so it tolerates empty admin
-bronze tables.
+## Offline verification
 
-## Assumptions if you run this
-
-- Databricks workspace with Unity Catalog; catalog `dbw_gatewaymon_dev`, schemas
-  `bronze`/`silver`/`gold`.
-- SPN client id / secret / tenant id provided via Databricks **secret scope**
-  (never hard-code — the placeholders here read from `dbutils.secrets`).
-- Scope `https://analysis.windows.net/powerbi/api/.default`.
+From the repository root run `python -S starter/tests/test_reference_ingest.py`. The six tests replace service and storage calls. They cover mixed endpoint outcomes, nested failures, malformed and paged collections, bootstrap order, valid empty arrays and failure auditing. The hosted [Delta suite](../tests/test_tenant_delta_chain.py) separately exercises the typed raw writer with a temporary local catalog. Neither path uses credentials or verifies a live Databricks workspace.
